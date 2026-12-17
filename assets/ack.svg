@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="384" viewBox="0 0 720 288" role="img" aria-labelledby="title">
+<title id="title">Wayven Multi Mesh → RAK4631 • 886, 1170, 1612 ms. RAK4631 → Wayven Multi Mesh • 813, 831, 954 ms.</title>
+<rect width="720" height="288" rx="15" fill="#0b141f"/>
+<path d="M32 144H688" stroke="#29394b"/>
+<g fill="#eaf3ff" font-family="Helvetica,Arial,sans-serif" font-size="24" font-weight="bold">
+<g transform="translate(32 49)">
+<circle cx="7" cy="-9" r="6" fill="#ff9845"/>
+<text x="26">Wayven Multi Mesh<tspan fill="#ff9845"> → </tspan>RAK4631</text>
+<text x="655" text-anchor="end" font-family="Menlo,Consolas,monospace" font-size="23" fill="#ff9845">3/3</text>
+<g transform="translate(0 21)"><rect width="207" height="7" rx="3.5" fill="#24354a"/><rect width="107.88" height="7" rx="3.5" fill="#ff9845"/><text y="44" font-size="24" font-family="Menlo,Consolas,monospace">886<tspan font-family="Helvetica,Arial,sans-serif" font-weight="400" fill="#b5c5d6" font-size="21"> ms</tspan></text></g>
+<g transform="translate(224 21)"><rect width="207" height="7" rx="3.5" fill="#24354a"/><rect width="142.46" height="7" rx="3.5" fill="#ff9845"/><text y="44" font-size="24" font-family="Menlo,Consolas,monospace">1170<tspan font-family="Helvetica,Arial,sans-serif" font-weight="400" fill="#b5c5d6" font-size="21"> ms</tspan></text></g>
+<g transform="translate(448 21)"><rect width="207" height="7" rx="3.5" fill="#24354a"/><rect width="196.28" height="7" rx="3.5" fill="#ff9845"/><text y="44" font-size="24" font-family="Menlo,Consolas,monospace">1612<tspan font-family="Helvetica,Arial,sans-serif" font-weight="400" fill="#b5c5d6" font-size="21"> ms</tspan></text></g>
+</g>
+<g transform="translate(32 184)">
+<circle cx="7" cy="-9" r="6" fill="#7dcfff"/>
+<text x="26">RAK4631<tspan fill="#7dcfff"> → </tspan>Wayven Multi Mesh</text>
+<text x="655" text-anchor="end" font-family="Menlo,Consolas,monospace" font-size="23" fill="#7dcfff">3/3</text>
+<g transform="translate(0 21)"><rect width="207" height="7" rx="3.5" fill="#24354a"/><rect width="98.99" height="7" rx="3.5" fill="#7dcfff"/><text y="44" font-size="24" font-family="Menlo,Consolas,monospace">813<tspan font-family="Helvetica,Arial,sans-serif" font-weight="400" fill="#b5c5d6" font-size="21"> ms</tspan></text></g>
+<g transform="translate(224 21)"><rect width="207" height="7" rx="3.5" fill="#24354a"/><rect width="101.19" height="7" rx="3.5" fill="#7dcfff"/><text y="44" font-size="24" font-family="Menlo,Consolas,monospace">831<tspan font-family="Helvetica,Arial,sans-serif" font-weight="400" fill="#b5c5d6" font-size="21"> ms</tspan></text></g>
+<g transform="translate(448 21)"><rect width="207" height="7" rx="3.5" fill="#24354a"/><rect width="116.16" height="7" rx="3.5" fill="#7dcfff"/><text y="44" font-size="24" font-family="Menlo,Consolas,monospace">954<tspan font-family="Helvetica,Arial,sans-serif" font-weight="400" fill="#b5c5d6" font-size="21"> ms</tspan></text></g>
+</g>
+</g></svg>

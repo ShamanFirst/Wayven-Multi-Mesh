@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="548" viewBox="0 0 880 548" role="img" aria-labelledby="name">
+<title id="name">Wayven Multi Mesh • ESP32-S3-Zero / Core2021-HF</title>
+<defs><pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="11" cy="11" r="1" fill="#7092b3" opacity=".19"/></pattern></defs>
+<rect width="880" height="548" rx="18" fill="#0b141f"/><rect width="880" height="548" rx="18" fill="url(#grid)"/>
+<g fill="#eaf4ff" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-weight="bold">
+<text x="220" y="58" font-size="29">ESP32-S3-Zero</text><text x="660" y="58" font-size="29">Core2021-HF</text>
+<g fill="#101f2e" stroke="#30455b" stroke-width="2">
+<rect x="48" y="86" width="280" height="430" rx="14"/><rect x="552" y="86" width="280" height="430" rx="14"/>
+</g>
+<g fill="#192e42" stroke="#41556b" stroke-width="2"><circle cx="84" cy="119" r="8"/><circle cx="84" cy="482" r="8"/><circle cx="796" cy="119" r="8"/><circle cx="796" cy="482" r="8"/></g>
+<g opacity=".35" stroke="#597897" fill="none" stroke-width="2">
+<path d="M75 186v55l62 62v68l-62 62 M85 183v55l62 62v76l-62 62 M805 186v55l-62 62v68l62 62 M795 183v55l-62 62v76l62 62"/>
+</g>
+<g transform="translate(0 128)" font-family="SFMono-Regular,Consolas,monospace" font-size="25">
+<path stroke="#ff9246" d="M328 0H552" stroke-width="3"/><g stroke="#ff9246" stroke-width="5" fill="#0b141f"><circle cx="328" r="9"/><circle cx="552" r="9"/></g>
+<text x="287" y="8" text-anchor="end">3V3</text><text x="593" y="8" text-anchor="start">3.3V</text></g>
+<g transform="translate(0 171)" font-family="SFMono-Regular,Consolas,monospace" font-size="25">
+<path stroke="#b6c3d6" d="M328 0H552" stroke-width="3"/><g stroke="#b6c3d6" stroke-width="5" fill="#0b141f"><circle cx="328" r="9"/><circle cx="552" r="9"/></g>
+<text x="287" y="8" text-anchor="end">GND</text><text x="593" y="8" text-anchor="start">GND</text></g>
+<g transform="translate(0 214)" font-family="SFMono-Regular,Consolas,monospace" font-size="25">
+<path stroke="#67c7ff" d="M328 0H552" stroke-width="3"/><g stroke="#67c7ff" stroke-width="5" fill="#0b141f"><circle cx="328" r="9"/><circle cx="552" r="9"/></g>
+<text x="287" y="8" text-anchor="end">GPIO10</text><text x="593" y="8" text-anchor="start">CS</text></g>
+<g transform="translate(0 257)" font-family="SFMono-Regular,Consolas,monospace" font-size="25">
+<path stroke="#67c7ff" d="M328 0H552" stroke-width="3"/><g stroke="#67c7ff" stroke-width="5" fill="#0b141f"><circle cx="328" r="9"/><circle cx="552" r="9"/></g>
+<text x="287" y="8" text-anchor="end">GPIO12</text><text x="593" y="8" text-anchor="start">CLK</text></g>
+<g transform="translate(0 300)" font-family="SFMono-Regular,Consolas,monospace" font-size="25">
+<path stroke="#67c7ff" d="M328 0H552" stroke-width="3"/><g stroke="#67c7ff" stroke-width="5" fill="#0b141f"><circle cx="328" r="9"/><circle cx="552" r="9"/></g>
+<text x="287" y="8" text-anchor="end">GPIO11</text><text x="593" y="8" text-anchor="start">MOSI</text></g>
+<g transform="translate(0 343)" font-family="SFMono-Regular,Consolas,monospace" font-size="25">
+<path stroke="#67c7ff" d="M328 0H552" stroke-width="3"/><g stroke="#67c7ff" stroke-width="5" fill="#0b141f"><circle cx="328" r="9"/><circle cx="552" r="9"/></g>
+<text x="287" y="8" text-anchor="end">GPIO13</text><text x="593" y="8" text-anchor="start">MISO</text></g>
+<g transform="translate(0 386)" font-family="SFMono-Regular,Consolas,monospace" font-size="25">
+<path stroke="#5de4c8" d="M328 0H552" stroke-width="3"/><g stroke="#5de4c8" stroke-width="5" fill="#0b141f"><circle cx="328" r="9"/><circle cx="552" r="9"/></g>
+<text x="287" y="8" text-anchor="end">GPIO9</text><text x="593" y="8" text-anchor="start">RESET</text></g>
+<g transform="translate(0 429)" font-family="SFMono-Regular,Consolas,monospace" font-size="25">
+<path stroke="#5de4c8" d="M328 0H552" stroke-width="3"/><g stroke="#5de4c8" stroke-width="5" fill="#0b141f"><circle cx="328" r="9"/><circle cx="552" r="9"/></g>
+<text x="287" y="8" text-anchor="end">GPIO8</text><text x="593" y="8" text-anchor="start">BUSY</text></g>
+<g transform="translate(0 472)" font-family="SFMono-Regular,Consolas,monospace" font-size="25">
+<path stroke="#5de4c8" d="M328 0H552" stroke-width="3"/><g stroke="#5de4c8" stroke-width="5" fill="#0b141f"><circle cx="328" r="9"/><circle cx="552" r="9"/></g>
+<text x="287" y="8" text-anchor="end">GPIO7</text><text x="593" y="8" text-anchor="start">DIO11</text></g>
+</g></svg>
+

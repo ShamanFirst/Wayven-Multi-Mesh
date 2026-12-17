@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="300" viewBox="0 0 960 300" role="img" aria-labelledby="radio-title">
+<title id="radio-title">Meshtastic + MeshCore • LR2021 • ESP32-S3 • Wi-Fi</title>
+<defs>
+<linearGradient id="ic" x2="0.3" y2="1"><stop stop-color="#293948"/><stop offset="1" stop-color="#0b141f"/></linearGradient>
+<radialGradient id="pcb"><stop stop-color="#183049"/><stop offset="1" stop-color="#0b141f"/></radialGradient>
+<pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1.1" fill="#81acce" fill-opacity=".16"/></pattern>
+<style>@keyframes flow {from {stroke-dashoffset:4}to {stroke-dashoffset:-96}}@media (prefers-reduced-motion:no-preference){.pulse{animation:flow 4.8s linear infinite}.alt{animation-delay:-2.2s}}</style>
+</defs>
+<rect width="960" height="300" rx="18" fill="url(#pcb)"/>
+<rect width="960" height="300" rx="18" fill="url(#grid)"/>
+<g fill="#f3f8ff" font-family="Helvetica,Arial,sans-serif" font-size="23" text-anchor="middle" font-weight="bold">
+<g fill="none" opacity=".5" stroke="#3c5a73" stroke-width="1.4">
+<path d="M332 90V65l16 -16H459l24 24h52l28 -28h68l16 16v30 M366 90V65h86l23 22h71l23 -23h54v26 M375 208v27l18 18h64l26 -26h93l18 18h70l18 -18v-26 M356 209v32l25 25h84l24 -24h69l20 20h106l22 -22v-40"/>
+<circle cx="623" cy="64" r="5"/><circle cx="535" cy="73" r="5"/><circle cx="706" cy="198" r="5"/><circle cx="682" cy="198" r="5"/>
+</g>
+<g stroke="#ff9845" fill="none">
+<path d="M45,102L110,114 M93,65L110,114 M93,65L167,76 M110,114L167,76 M110,114L203,113" opacity=".58" stroke-width="1.7"/>
+<path d="M45 102L93 65L167 76L203 113H243L270 140H312" stroke-width="2.4" opacity=".8"/>
+<path pathLength="100" class="pulse" d="M45 102L93 65L167 76L203 113H243L270 140H312" stroke-linecap="round" stroke-width="4" stroke-dasharray="4 96" stroke-dashoffset="-35" stroke="#fff"/>
+<g transform="translate(45 102)"><circle r="10" fill="#ff9845" fill-opacity=".09" stroke-opacity=".33"/><circle r="4.7" stroke-width="2.5" fill="#121d28"/><circle r="2" stroke="none" fill="#fff"/></g><g transform="translate(93 65)"><circle r="10" fill="#ff9845" fill-opacity=".09" stroke-opacity=".33"/><circle r="4.7" stroke-width="2.5" fill="#121d28"/><circle r="2" stroke="none" fill="#fff"/></g><g transform="translate(110 114)"><circle r="10" fill="#ff9845" fill-opacity=".09" stroke-opacity=".33"/><circle r="4.7" stroke-width="2.5" fill="#121d28"/><circle r="2" stroke="none" fill="#fff"/></g><g transform="translate(167 76)"><circle r="10" fill="#ff9845" fill-opacity=".09" stroke-opacity=".33"/><circle r="4.7" stroke-width="2.5" fill="#121d28"/><circle r="2" stroke="none" fill="#fff"/></g><g transform="translate(203 113)"><circle r="15" fill="#ff9845" fill-opacity=".09" stroke-opacity=".33"/><circle r="7" stroke-width="2.5" fill="#121d28"/><circle r="3" stroke="none" fill="#fff"/></g>
+<text x="118" y="37" fill="#ff9845" stroke="none">Meshtastic</text></g>
+<g stroke="#71c8ff" fill="none">
+<path d="M43,214L109,185 M109,185L94,238 M109,185L156,219 M109,185L203,187 M94,238L156,219" opacity=".58" stroke-width="1.7"/>
+<path d="M43 214L94 238L156 219L203 187H243L270 160H312" stroke-width="2.4" opacity=".8"/>
+<path pathLength="100" class="pulse alt" d="M43 214L94 238L156 219L203 187H243L270 160H312" stroke-linecap="round" stroke-width="4" stroke-dasharray="4 96" stroke-dashoffset="-35" stroke="#fff"/>
+<g transform="translate(43 214)"><circle r="10" fill="#71c8ff" fill-opacity=".09" stroke-opacity=".33"/><circle r="4.7" stroke-width="2.5" fill="#121d28"/><circle r="2" stroke="none" fill="#fff"/></g><g transform="translate(109 185)"><circle r="10" fill="#71c8ff" fill-opacity=".09" stroke-opacity=".33"/><circle r="4.7" stroke-width="2.5" fill="#121d28"/><circle r="2" stroke="none" fill="#fff"/></g><g transform="translate(94 238)"><circle r="10" fill="#71c8ff" fill-opacity=".09" stroke-opacity=".33"/><circle r="4.7" stroke-width="2.5" fill="#121d28"/><circle r="2" stroke="none" fill="#fff"/></g><g transform="translate(156 219)"><circle r="10" fill="#71c8ff" fill-opacity=".09" stroke-opacity=".33"/><circle r="4.7" stroke-width="2.5" fill="#121d28"/><circle r="2" stroke="none" fill="#fff"/></g><g transform="translate(203 187)"><circle r="15" fill="#71c8ff" fill-opacity=".09" stroke-opacity=".33"/><circle r="7" stroke-width="2.5" fill="#121d28"/><circle r="3" stroke="none" fill="#fff"/></g>
+<text x="118" y="280" fill="#71c8ff" stroke="none">MeshCore</text></g>
+<g stroke="#56849d" fill="none" stroke-width="2"><path d="M444 130H541 M444 140H541 M444 160H541 M444 170H541"/>
+<path d="M444 140H541" stroke="#ff9845" stroke-dasharray="5 6"/><path d="M444 160H541" stroke="#71c8ff" stroke-dasharray="5 6"/></g>
+<text x="491" y="118" font-size="16" fill="#b9c9d9" font-family="Menlo,Consolas,monospace">SPI</text>
+<g transform="translate(306 94)">
+<g stroke="#667b8e" stroke-width="4"><path d="M17 -8v9 M17 111v9"/><path d="M27.7 -8v9 M27.7 111v9"/><path d="M38.4 -8v9 M38.4 111v9"/><path d="M49.1 -8v9 M49.1 111v9"/><path d="M59.8 -8v9 M59.8 111v9"/><path d="M70.5 -8v9 M70.5 111v9"/><path d="M81.2 -8v9 M81.2 111v9"/><path d="M91.9 -8v9 M91.9 111v9"/><path d="M102.6 -8v9 M102.6 111v9"/><path d="M113.3 -8v9 M113.3 111v9"/><path d="M124 -8v9 M124 111v9"/><path d="M-8 16h9 M140 16h9"/><path d="M-8 26h9 M140 26h9"/><path d="M-8 36h9 M140 36h9"/><path d="M-8 46h9 M140 46h9"/><path d="M-8 56h9 M140 56h9"/><path d="M-8 66h9 M140 66h9"/><path d="M-8 76h9 M140 76h9"/><path d="M-8 86h9 M140 86h9"/><path d="M-8 96h9 M140 96h9"/></g>
+<rect width="141" height="112" rx="8" fill="url(#ic)" stroke="#8195a6" stroke-width="1.4"/>
+<rect x="5" y="5" width="131" height="102" rx="5" stroke="#91b9dc" stroke-opacity=".21" fill="none"/>
+<circle cx="14" cy="14" r="3" fill="#829caf"/>
+<text x="70.5" y="55" font-size="24" letter-spacing="-.5">LR2021</text><text x="70.5" y="80" fill="#9cb1c7" letter-spacing="1.2" font-size="15" font-weight="400" font-family="Menlo,Consolas,monospace">LoRa</text></g><g transform="translate(538 94)">
+<g stroke="#667b8e" stroke-width="4"><path d="M17 -8v9 M17 111v9"/><path d="M28.8 -8v9 M28.8 111v9"/><path d="M40.6 -8v9 M40.6 111v9"/><path d="M52.4 -8v9 M52.4 111v9"/><path d="M64.2 -8v9 M64.2 111v9"/><path d="M76 -8v9 M76 111v9"/><path d="M87.8 -8v9 M87.8 111v9"/><path d="M99.6 -8v9 M99.6 111v9"/><path d="M111.4 -8v9 M111.4 111v9"/><path d="M123.2 -8v9 M123.2 111v9"/><path d="M135 -8v9 M135 111v9"/><path d="M-8 16h9 M151 16h9"/><path d="M-8 26h9 M151 26h9"/><path d="M-8 36h9 M151 36h9"/><path d="M-8 46h9 M151 46h9"/><path d="M-8 56h9 M151 56h9"/><path d="M-8 66h9 M151 66h9"/><path d="M-8 76h9 M151 76h9"/><path d="M-8 86h9 M151 86h9"/><path d="M-8 96h9 M151 96h9"/></g>
+<rect width="152" height="112" rx="8" fill="url(#ic)" stroke="#8195a6" stroke-width="1.4"/>
+<rect x="5" y="5" width="142" height="102" rx="5" stroke="#91b9dc" stroke-opacity=".21" fill="none"/>
+<circle cx="14" cy="14" r="3" fill="#829caf"/>
+<text x="76" y="55" font-size="24" letter-spacing="-.5">ESP32-S3</text><text x="76" y="80" fill="#9cb1c7" letter-spacing="1.2" font-size="15" font-weight="400" font-family="Menlo,Consolas,monospace">2 × CPU</text></g>
+<g stroke="#d2e7fb" stroke-width="4" stroke-linecap="round" fill="none"><path d="M731 139q28 -24 56 0 M741 150q18 -15 36 0 M751 161q8 -6 16 0"/><circle cx="759" cy="171" r="1.5" fill="#d2e7fb"/></g>
+<text x="759" y="204" font-size="18" fill="#b9c9d9">Wi-Fi</text>
+<g transform="translate(825 58)"><rect width="96" height="184" rx="16" fill="#0c141f" stroke="#a9bdd0" stroke-width="3"/><rect x="32" y="9" width="32" height="4" rx="2" fill="#4a6279"/>
+<g transform="translate(10 25)"><path d="M0 0h76" stroke="#34495f"/><circle cx="6" cy="16" r="4" fill="#ff9845"/><path d="M16 16H57M16 25H42" stroke="#8aa7bd" stroke-width="4" stroke-linecap="round"/><circle cx="6" cy="43" r="4" fill="#71c8ff"/><path d="M16 43H67M16 52H51" stroke="#8aa7bd" stroke-width="4" stroke-linecap="round"/><path d="M0 69h76M0 128h76" stroke="#34495f"/><path d="M0 112l9 -3 8 4 6 -29 6 22 4 -8 6 13 9 -5 5 5 6 -4 5 4 12 -5" fill="none" stroke="#ff9845" stroke-width="2"/><path d="M0 118l14 1 11 -3 8 2 11 -3 9 2 6 -28 6 24 11 2" fill="none" stroke="#71c8ff" stroke-width="2"/></g><path d="M32 172h32" stroke="#a9bdd0" stroke-width="3" stroke-linecap="round"/></g>
+</g></svg>
