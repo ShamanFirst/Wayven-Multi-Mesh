@@ -1,0 +1,21 @@
+name: Suggest an improvement
+description: Propose a use case, a feature or a field test.
+title: "[Idea] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Polish are welcome. Keep locations approximate and omit personal details.
+        To offer a specific test site privately, use the email link in the README.
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What would you like to do?
+      description: Tell us about the situation, the hardware and the problem you want to solve.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: How would we know it works?
+      description: Describe a useful outcome or a practical test.
