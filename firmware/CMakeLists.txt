@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+set(COMPONENTS main)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/version.txt PROJECT_VER)
+project(multimesh)

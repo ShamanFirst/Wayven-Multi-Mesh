@@ -1,0 +1,8 @@
+# The decoder runs from internal RAM: no flash cache misses, less traffic next to the PSRAM.
+[mapping:lora]
+archive: liblora.a
+entries:
+    lora_phy (noflash)
+    lora_replay (noflash)
+    lora_simd_s3 (noflash)
+    lora_fft_s3 (noflash)
