@@ -34,4 +34,4 @@ W prototypie 0.1.0 krótkie naciśnięcie BOOT podczas pracy ma wybudzać Wi-Fi.
 
 Na egzemplarzu testowym z wgranym programem konfigurator pierwszego uruchomienia działa przez Wi-Fi płytki. Po połączeniu z jej punktem dostępowym możesz wpisać w przeglądarce `http://192.168.4.1/`. Przed korzystaniem z urządzenia w pobliżu innych osób ustaw hasło Wi-Fi i PIN panelu. Podczas zwykłych prób pozostaw udostępnianie pozycji wyłączone. [Prywatność i zgłoszenia](../SECURITY.md#polski).
 
-Opis dotyczy naszego stanowiska testowego. Plik firmware i instrukcja instalacji czekają na publikację. Przestrzegaj lokalnych zasad korzystania z pasma radiowego.
+Opis dotyczy naszego stanowiska testowego. Przed wgraniem przeczytaj [instrukcję instalacji](../INSTALL.md#polski). Przestrzegaj lokalnych zasad korzystania z pasma radiowego.

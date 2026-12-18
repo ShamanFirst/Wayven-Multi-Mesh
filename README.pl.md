@@ -8,7 +8,16 @@
 
 **Wayven Multi Mesh** pozwala jednocześnie śledzić rozmowy w sieciach [Meshtastic®](https://meshtastic.org/) i [MeshCore](https://meshcore.io/). Łączysz telefon z płytką przez Wi-Fi, otwierasz przeglądarkę i wybierasz, w której sieci chcesz odpowiedzieć. Wiadomości działają bez internetu i bez instalowania aplikacji.
 
-**Prototyp 0.1.0** · W repozytorium znajdziesz opis sprzętu i wyniki testów. Kod źródłowy pozostaje prywatny. Firmware nie jest jeszcze dostępny do pobrania.
+**[0.1.1-rc.1 · Wydanie przedpremierowe](RELEASE.md#polski)** · [Instalacja i kompilacja](INSTALL.md#polski) · [Licencja](LICENSE)
+
+Kod możesz czytać, kompilować i zmieniać na własny użytek prywatny i niekomercyjny. Na ESP32-S3-Zero sprawdziliśmy instalację przez USB, start i cztery kroki konfiguratora przez Wi-Fi. Pomiary poniżej dotyczą prototypu 0.1.0.
+
+<details>
+<summary>Pierwsze uruchomienie na płytce · EN · 12 s</summary>
+
+<p align="center"><img src="assets/first-start-en.gif" width="456" alt="Wybierz nazwę, wskaż kraj, ustaw hasło Wi-Fi i zapisz ustawienia."></p>
+
+</details>
 
 ![Sygnały Meshtastic i MeshCore odbiera jeden układ LR2021. ESP32-S3 dekoduje oba strumienie i udostępnia panel przez Wi-Fi.](assets/receiver.svg)
 

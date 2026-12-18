@@ -1,6 +1,14 @@
 [← Wayven Multi Mesh](../README.pl.md) · [English](tests.md) · [Sprzęt](hardware.pl.md)
 
-# Dziennik testów prototypu
+# Dziennik testów sprzętowych
+
+## 18 grudnia 2026 · Wayven Multi Mesh 0.1.1-rc.1
+
+Na jednym zestawie ESP32-S3-Zero z Core2021-HF uruchomiliśmy lokalną kopię instalatora strony w Chrome przez Web Serial. Chrome porównał sumy SHA-256 czterech pobranych plików. ESP32 sprawdził zawartość flash wbudowanym poleceniem MD5. Niezależny odczyt przez USB potwierdził zgodność każdego bajtu i sum SHA-256. Po restarcie API urządzenia zwróciło właściwą wersję i identyfikator kompilacji.
+
+Do [nagrania konfiguratora](../assets/first-start-en.gif) wykonaliśmy kopię i tymczasowo wyczyściliśmy partycje użytkownika. To osobna czynność poza instalatorem. Przeglądarka korzystała z lokalnego pośrednika łączącego się z płytką przez Wi-Fi. Wszystkie trzy żądania zapisu ustawień otrzymały odpowiedź HTTP 200. Podczas konfiguracji nie zaobserwowaliśmy żądań zewnętrznych. Przywróciliśmy ustawienia, węzły i wiadomości oraz porównaliśmy je bajt po bajcie przed restartem. W GIF-ie uzupełniliśmy logo o pełną nazwę projektu. Próba nie obejmowała ponownego łączenia z tymczasowym hasłem, OTA ani zasięgu radiowego.
+
+## Wcześniejsze pomiary radiowe
 
 **17 grudnia 2026 · Wayven Multi Mesh 0.1.0 · ESP32-S3-Zero + Core2021-HF**
 

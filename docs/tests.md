@@ -1,6 +1,14 @@
 [← Wayven Multi Mesh](../README.md) · [Polski](tests.pl.md) · [Hardware](hardware.md)
 
-# Prototype test log
+# Hardware test log
+
+## 18 December 2026 · Wayven Multi Mesh 0.1.1-rc.1
+
+We ran the website installer locally in desktop Chrome using Web Serial on one ESP32-S3-Zero with a Core2021-HF. Chrome checked the four downloads against SHA-256. The ESP checked the programmed contents using its native MD5 command. An independent USB readback matched every byte and SHA-256 digest. The app version and build ID matched the device API after reboot.
+
+For the [setup walkthrough](../assets/first-start-en.gif), we backed up and temporarily cleared the user partitions separately. The installer does not perform that step. A local relay connected the browser to the board over Wi-Fi. All three configuration requests returned HTTP 200. No external requests were observed during setup. We restored the original settings, node records and messages and compared them byte for byte before reboot. The GIF adds the full product name to the captured screens. This test did not cover reconnecting with the temporary password, OTA or radio range.
+
+## Previous radio measurements
 
 **17 December 2026 · Wayven Multi Mesh 0.1.0 · ESP32-S3-Zero + Core2021-HF**
 

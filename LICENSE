@@ -1,0 +1,36 @@
+Wayven Multi Mesh — Private Use Licence 1.0 / Licencja na użytek prywatny 1.0
+Copyright © 2026 Adrian Szydłowski, prowadzący działalność jako about_IT Adrian Szydłowski
+Wayven Multi Mesh 0.1.1-rc.1 • 18 December 2026
+kontakt@multimesh.pl • contact@multimesh.eu
+
+POLSKI
+
+1. Zakres. Licencjodawcą jest Adrian Szydłowski (about_IT Adrian Szydłowski). Niniejsze warunki dotyczą jego autorskiego kodu źródłowego i wynikowego Wayven Multi Mesh, skryptów, dokumentacji i materiałów graficznych w tym wydaniu, w granicach praw licencjodawcy. Nie jest to licencja open source. Udostępnienie źródeł umożliwia ich badanie, samodzielną kompilację i prywatne zmiany.
+
+2. Zezwolenie. Każda osoba fizyczna otrzymuje nieodpłatną, niewyłączną, ogólnoświatową licencję na czas nieoznaczony, bez prawa udzielania sublicencji. Wyłącznie dla własnych celów prywatnych i niekomercyjnych wolno pobierać, przechowywać, badać, trwale i czasowo zwielokrotniać w pamięci, kompilować, instalować i uruchamiać oprogramowanie na urządzeniach, z których wolno korzystać, sporządzać kopie zapasowe, tłumaczyć i modyfikować kod oraz używać takich zmian. Dozwolona jest prywatna komunikacja radiowa z innymi użytkownikami. Zachowaj informacje o prawach i licencjach w kopiach i zaznacz własne zmiany.
+
+3. Poza zakresem. Z zastrzeżeniem pkt 4, inne zastosowania wymagają osobnej uprzedniej zgody licencjodawcy. Dotyczy to używania w ramach firmy, instytucji lub organizacji, w pracy zawodowej, do produkcji na rzecz innych, w produktach, usługach lub promocji, sprzedaży, odpłatnego wgrywania i komercyjnego testowania. Nie zezwala się na dalsze rozpowszechnianie własnych składników projektu, w tym źródeł, wersji zmienionych, obrazów i urządzeń z oprogramowaniem, także bezpłatnie. Można udostępniać odnośnik do oficjalnego wydania. Wpłata na rzecz projektu nie rozszerza licencji.
+
+4. Wyjątki. Nie ograniczamy uprawnień wynikających z bezwzględnie obowiązujących przepisów, w tym dotyczących kopii zapasowej, badania działania programu, interoperacyjności i wyczerpania praw w zakresie, w jakim mają zastosowanie. Prawa przyznane przez publikację na GitHubie na podstawie regulaminu tej usługi, w tym do przeglądania i tworzenia forków w ramach usługi, pozostają w mocy. Prawa do odrębnych składników osób trzecich określają ich własne licencje, również gdy zezwalają na szersze wykorzystanie. Zobacz THIRD_PARTY.md, NOTICES.txt i nagłówki plików. Niniejsze warunki nie dają wyłączności na idee, standardy ani funkcjonalność.
+
+5. Nazwa i logo. Możesz zachować je w prywatnej instalacji i zgodnie z prawem identyfikować projekt. Nie uzyskujesz prawa do oznaczania nimi własnych produktów ani sugerowania oficjalnego pochodzenia, poparcia lub współpracy. Prawa do znaków osób trzecich pozostają przy ich uprawnionych.
+
+6. Ryzyko. Jest to eksperymentalne wydanie. Nie udzielamy dobrowolnej gwarancji zgodności, ciągłości pracy, bezpieczeństwa ani doręczenia wiadomości. Wykonaj kopię danych, sprawdź zgodność sprzętu, zasilanie i antenę. Nie używaj jako jedynego środka łączności alarmowej. Użytkownik odpowiada za przestrzeganie lokalnych przepisów radiowych. W granicach dopuszczonych prawem licencjodawca wyłącza odpowiedzialność za utratę danych, przerwy w działaniu i uszkodzenia wynikające z błędnego podłączenia, niezgodnego sprzętu, przerwanego zapisu lub własnych zmian użytkownika. Nie ogranicza to praw konsumenta, odpowiedzialności za szkodę wyrządzoną umyślnie, za produkt niebezpieczny ani żadnej innej odpowiedzialności, której nie można prawnie wyłączyć.
+
+7. Prawa niewymienione w zezwoleniu pozostają zastrzeżone. W sprawie odrębnej licencji napisz na kontakt@multimesh.pl. Zastosowanie ma prawo polskie z zachowaniem obowiązkowych przepisów chroniących konsumenta w kraju jego zwykłego pobytu i prawa do właściwego sądu.
+
+ENGLISH
+
+1. Scope. Adrian Szydłowski, trading as about_IT Adrian Szydłowski, is the licensor. These terms cover the licensor’s own source and compiled code, scripts, documentation and artwork in this release to the extent of the licensor’s rights. This is a source-available private-use licence. It is not an open-source licence.
+
+2. Grant. Each individual receives a free, non-exclusive, worldwide licence of indefinite duration, without the right to sublicense. For your own private and non-commercial purposes only, you may download, store, study, reproduce permanently or temporarily in memory, compile, install and run the software on devices you are entitled to use, make backups, translate and modify the code and use your changes. Private radio communication with others is permitted. Retain copyright and licence notices and mark your changes.
+
+3. Other uses. Subject to section 4, all other uses require separate prior permission. These include any use by or for a business, institution or organisation, professional use, manufacturing for others, products, services, promotion, sales, paid flashing and commercial testing. Redistribution of the licensor’s work, including source, modified versions, binaries or preloaded devices, is not licensed, even free of charge. Sharing a link to the official release is welcome. Donations do not extend the grant.
+
+4. Exceptions. Mandatory statutory rights, including applicable rights concerning backup, observation, study, testing, interoperability and exhaustion, are unaffected. Rights arising from public hosting under the GitHub Terms of Service, including viewing and forking within the service, are preserved. Independently licensed third-party components remain subject to their own terms even where those terms permit broader use. See THIRD_PARTY.md, NOTICES.txt and file headers. These terms do not confer exclusivity over ideas, standards or functionality.
+
+5. Branding. You may retain the name and logo in your private installation and lawfully identify the project. No right is granted to brand your own products or imply official origin, endorsement or affiliation. Third-party marks belong to their respective owners.
+
+6. Risk. This experimental release carries no voluntary guarantee of compatibility, uptime, security or message delivery. Back up your data and check hardware, power and antenna before use. Do not rely on it as your sole emergency communication channel. Observe local radio rules. To the extent permitted by law the licensor excludes liability for data loss, downtime and damage resulting from incorrect wiring, incompatible hardware, interrupted flashing or user modifications. Consumer rights and liability for intentional harm, defective products and any liability that cannot lawfully be excluded remain unaffected.
+
+7. Other rights are reserved. Contact contact@multimesh.eu for a separate licence. Polish law applies without prejudice to mandatory consumer protections in your country of habitual residence or your right to a competent court.
