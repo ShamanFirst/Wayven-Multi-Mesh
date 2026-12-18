@@ -1,6 +1,12 @@
 [← Wayven Multi Mesh](../README.md) · [Polski](tests.pl.md) · [Hardware](hardware.md)
 
-# Prototype test log
+# Hardware test log
+
+## 18 December 2026 · Wayven Multi Mesh 0.1.1-rc.1
+
+We ran the website installer locally in desktop Chrome using Web Serial on one ESP32-S3-Zero with a Core2021-HF. Chrome checked the four downloads against SHA-256. The ESP checked the programmed contents using its native MD5 command. An independent USB readback matched every byte and SHA-256 digest. The app version and build ID matched the device API after reboot.
+
+## Previous radio measurements
 
 **17 December 2026 · Wayven Multi Mesh 0.1.0 · ESP32-S3-Zero + Core2021-HF**
 

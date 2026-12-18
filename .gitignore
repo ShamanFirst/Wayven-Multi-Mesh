@@ -1,0 +1,25 @@
+# Build products and local configuration
+**/build/
+**/sdkconfig
+**/sdkconfig.old
+**/managed_components/
+firmware/main/www/*.gz
+*.bin
+*.elf
+*.map
+*.zip
+*.log
+*.pcap*
+*.dSYM/
+__pycache__/
+*.pyc
+.DS_Store
+.vscode/
+.idea/
+.env*
+*.key
+*.pem
+*klucze*.json
+*identity*.json
+*backup*.json
+*.nvs

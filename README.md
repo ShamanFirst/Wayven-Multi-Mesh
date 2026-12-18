@@ -8,7 +8,16 @@
 
 **Wayven Multi Mesh** lets you follow [Meshtastic®](https://meshtastic.org/) and [MeshCore](https://meshcore.io/) at the same time. Connect your phone to the board over Wi-Fi, open a browser and choose which network to reply on. Messaging works without an internet connection or a phone app.
 
-**Prototype 0.1.0** · This repository contains hardware notes and test results. The source is private. Firmware downloads are not yet available.
+**[0.1.1-rc.1 · Pre-release](RELEASE.md)** · [Install and build](INSTALL.md) · [Licence](LICENSE)
+
+Source available for personal, non-commercial use and private modifications. We verified USB installation, boot and the four-step Wi-Fi setup on an ESP32-S3-Zero. The measurements below are from prototype 0.1.0.
+
+<details>
+<summary>First setup on the board · English · 12 s</summary>
+
+<p align="center"><img src="assets/first-start-en.gif" width="456" alt="Choose a name, select your country, set a Wi-Fi password and save."></p>
+
+</details>
 
 ![Meshtastic and MeshCore signals enter the same LR2021 radio. The ESP32-S3 decodes both streams and serves the dashboard over Wi-Fi.](assets/receiver.svg)
 

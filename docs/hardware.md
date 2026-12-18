@@ -34,4 +34,4 @@ In prototype 0.1.0, a short press of BOOT during normal operation is intended to
 
 On a provisioned test unit, the first-run wizard opens over the board’s Wi-Fi. If needed, enter `http://192.168.4.1/` in a browser while connected to that access point. Set a Wi-Fi password and a dashboard PIN before using the device around other people. Keep location sharing off during routine tests. [More on privacy and reporting](../SECURITY.md).
 
-This describes our bench setup. A firmware download and installation procedure are still pending. Follow the radio rules for your location.
+This describes our bench setup. Read the [installation guide](../INSTALL.md) before flashing. Follow the radio rules for your location.

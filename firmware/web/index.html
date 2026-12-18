@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Wayven Multi Mesh</title>
+<link rel="icon" href="%FAVICON%">
+<style>%CSS%</style>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true">%ICONS%</svg>
+<template id="logo">%LOGO%</template>
+<div class="app" id="app" hidden>
+  <nav class="rail" id="rail" aria-label="Działy">
+    <a href="#/czat" data-v="czat"><svg><use href="#i-chat"/></svg><span data-t>Czat</span><b class="badge" id="nav-unread" hidden></b></a>
+    <a href="#/wezly" data-v="wezly"><svg><use href="#i-users"/></svg><span data-t>Węzły</span></a>
+    <a href="#/mapa" data-v="mapa"><svg><use href="#i-map"/></svg><span data-t>Mapa</span></a>
+    <a href="#/nerd" data-v="nerd" id="nav-nerd" hidden><svg><use href="#i-signal"/></svg>Nerd</a>
+    <a href="#/ustawienia" data-v="ustawienia"><svg><use href="#i-settings"/></svg><span data-t>Ustawienia</span></a>
+  </nav>
+  <div class="main">
+    <header class="bar-top"><div class="logo" data-logo></div><div class="name">Multi Mesh</div><div class="chips" id="chips"></div></header>
+    <button class="air" id="air" type="button"></button>
+    <div class="banner" id="banner" role="status" hidden></div>
+    <main class="view" id="view"></main>
+  </div>
+</div>
+<div class="wiz" id="wiz" hidden></div>
+<div class="sheet-back" id="sheet" hidden><div class="sheet card" role="dialog" aria-modal="true" id="sheet-in"></div></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<noscript>Ta strona wymaga JavaScript.</noscript>
+<script src="/l.js"></script>
+<script>%JS%</script>
+</body>
+</html>
