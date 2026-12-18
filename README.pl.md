@@ -1,7 +1,7 @@
 ![Wayven Multi Mesh — nocna panorama Karpat z połączeniami radiowymi](assets/wayven-multi-mesh.webp)
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>Polski</strong> · <a href="docs/hardware.pl.md">Sprzęt</a> · <a href="docs/tests.pl.md">Pomiary</a>
+  <a href="README.md">English</a> · <strong>Polski</strong> · <a href="#pierwsze-uruchomienie">Zobacz konfigurator</a> · <a href="docs/hardware.pl.md">Sprzęt</a> · <a href="docs/tests.pl.md">Pomiary</a>
 </p>
 
 # Dwie sieci mesh. Jedno radio.
@@ -10,14 +10,14 @@
 
 **[0.1.1-rc.1 · Wydanie przedpremierowe](RELEASE.md#polski)** · [Instalacja i kompilacja](INSTALL.md#polski) · [Licencja](LICENSE)
 
+## Pierwsze uruchomienie
+
+<p align="center">
+  <a href="assets/first-start-en.gif"><img src="assets/first-start-en.gif" width="520" alt="Wybierz nazwę, wskaż kraj, ustaw hasło Wi-Fi i zapisz ustawienia."></a><br>
+  <sub>Konfigurator w języku angielskim · 4 kroki · 12 s</sub>
+</p>
+
 Kod możesz czytać, kompilować i zmieniać na własny użytek prywatny i niekomercyjny. Na ESP32-S3-Zero sprawdziliśmy instalację przez USB, start i cztery kroki konfiguratora przez Wi-Fi. Pomiary poniżej dotyczą prototypu 0.1.0.
-
-<details>
-<summary>Pierwsze uruchomienie na płytce · EN · 12 s</summary>
-
-<p align="center"><img src="assets/first-start-en.gif" width="456" alt="Wybierz nazwę, wskaż kraj, ustaw hasło Wi-Fi i zapisz ustawienia."></p>
-
-</details>
 
 ![Sygnały Meshtastic i MeshCore odbiera jeden układ LR2021. ESP32-S3 dekoduje oba strumienie i udostępnia panel przez Wi-Fi.](assets/receiver.svg)
 
