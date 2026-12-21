@@ -134,6 +134,25 @@
   }
   function quiet() { /* shown by act() already */ }
   function netOf(id) { return S.st && S.st.nets.filter(function (n) { return n.id === (id || S.net); })[0]; }
+  // Meshtastic may be received with two profiles at once. A receiver is one of them, or MeshCore:
+  // id mt, mt2 or mc; slot: place of the profile, as the device gives it.
+  var SF = { ShortFast: 7, ShortSlow: 8, MediumFast: 9, MediumSlow: 10, LongFast: 11 };
+  function profiles() { var n = netOf("mt"); return n && n.profiles || []; }
+  function two() { return profiles().length > 1; }
+  function receivers() {
+    var mt = profiles().map(function (p, i) { return { id: i ? "mt2" : "mt", net: "mt", name: two() ? p.name : NETS.mt, full: NETS.mt + (two() ? " " + p.name : ""), sf: p.sf, sig: p.sig, heard_s: p.heard_s, ok: p.ok }; }), mc = netOf("mc");
+    return mt.concat(mc ? [{ id: "mc", net: "mc", name: NETS.mc, full: NETS.mc, sf: mc.sf, sig: mc.sig, heard_s: mc.heard_s, ok: true }] : []);
+  }
+  function slotOf(name) { return two() && profiles()[1].name === name ? 1 : 0; }
+  function prof(name) { return two() && name ? h("small.prof", h("i.key." + (slotOf(name) ? "mt2" : "mt")), name) : null; }
+  function rxOfSf(net, sf) { return net === "mc" ? "mc" : two() && profiles()[1].sf === sf ? "mt2" : "mt"; }
+  function nameOfSf(sf) { return Object.keys(SF).filter(function (k) { return SF[k] === sf; })[0] || "SF" + sf; }
+  // Time on the air in seconds of a packet with len bytes, as the device reckons it.
+  function airtime(net, sf, len) {
+    var bw = net === "mc" ? 62500 : 250000, pre = net === "mc" ? 32 : 16, cr = net === "mc" ? 4 : 1, bits = sf - (Math.floor(Math.pow(2, sf) * 1000 / bw) >= 16 ? 2 : 0), left = 2 * (len + 2) + 5 - (sf - 2);
+    return (pre + 12.25 + (left <= 0 ? 0 : Math.ceil(left / bits) * (4 + cr))) * Math.pow(2, sf) / bw;
+  }
+  function textAir(net, sf, bytes) { return airtime(net, sf, Math.min(255, bytes + (net === "mc" ? 60 : 40))); }
   function nerd() { var v = stored("nerd"); return v === null ? !!(S.st && S.st.nerd) : v === "1"; }
 
   // ---------------------------------------------------------------- sheets
@@ -196,8 +215,9 @@
   }
   // Below this SNR the radio cannot read a packet any more, by spreading factor.
   var SNR_MIN = { 7: -7.5, 8: -10, 9: -12.5, 10: -15, 11: -17.5, 12: -20 };
-  function quality(net, snr) {
-    var n = netOf(net), m = snr - (SNR_MIN[n && n.sf] || -10);
+  function snrMin(net, name) { var n = netOf(net); return SNR_MIN[net === "mt" && SF[name] || n && n.sf] || -10; }
+  function quality(net, snr, sf) {
+    var m = snr - (SNR_MIN[sf] || snrMin(net));
     return { margin: m, word: m >= 15 ? T("bardzo dobry") : m >= 8 ? T("dobry") : m >= 3 ? T("słaby") : T("na granicy odbioru"), level: m >= 8 ? "ok" : m >= 3 ? "warn" : "bad" };
   }
   var ROLES = { 0: T("Zwykły węzeł: pisze i przekazuje wiadomości innych."), 1: T("Pisze, ale nie przekazuje cudzych wiadomości."), 2: T("Stoi w dobrym miejscu i przekazuje wiadomości jako pierwszy."), 3: T("Przekazuje jak router, a przy tym służy do pisania."), 4: T("Tylko przekazuje, nie pokazuje się na listach."), 5: T("Wysyła głównie swoje położenie."), 6: T("Wysyła głównie pomiary."), 8: T("Nadaje tylko wtedy, gdy musi."), 11: T("Przekazuje dopiero, gdy nikt inny tego nie zrobił."), 12: T("Przekazuje przede wszystkim dla swoich ulubionych węzłów.") };
@@ -218,9 +238,9 @@
 
   function nerdNode(n) {
     var net = n.net, out = [], m = away(n), far = n.hops !== 0, rel = net === "mt" && far ? byByte("mt", ("0" + n.relay.toString(16)).slice(-2)) || (n.relay ? "…" + ("0" + n.relay.toString(16)).slice(-2) : "") : "";
-    var lim = SNR_MIN[(netOf(net) || {}).sf] || -10;
+    var lim = snrMin(net, n.p);
     if (n.snr != null) {
-      var q0 = quality(net, n.snr);
+      var q0 = quality(net, n.snr, SF[n.p]);
       out.push(block("signal", T("Sygnał"), T("SNR mówi, o ile sygnał jest mocniejszy od szumu. LoRa odczytuje też sygnał słabszy od szumu: przy obecnym profilu do ok. {0} dB (kreska na pasku). RSSI to sama siła sygnału. O jakości odbioru mówi SNR.", fix(lim, 1)),
         meter("SNR", fix(n.snr, 0) + " dB", (n.snr + 20) / 35, { level: q0.level, word: T("{0}, zapas {1} dB", q0.word, fix(Math.max(0, q0.margin), 0)), lo: "−20", hi: "+15", mark: (lim + 20) / 35 }),
         meter("RSSI", fix(n.rssi, 0) + " dBm", (n.rssi + 130) / 100, { lo: T("−130 cicho"), hi: T("−30 tuż obok") }), far && h("p.note", T("Z ostatniego razu, gdy było go słychać bezpośrednio."))));
@@ -230,7 +250,7 @@
       net === "mc" && h("p.note", n.path ? T("Droga Twoich wiadomości do niego:") : T("Droga w drugą stronę nieznana: wiadomość pójdzie przez całą sieć.")),
       net === "mc" && n.path && chain([{ t: T("Ty"), me: true }].concat(n.path.map(function (p) { return { t: byByte("mc", p) || p }; }), [{ t: nodeName(n) }])), n.mqtt && h("p.note", T("Ostatni pakiet przyszedł przez internet (MQTT), nie drogą radiową.")), net === "mt" && traceBox(n)));
     var role = net === "mt" ? ROLES[n.type] : MCROLES[n.type];
-    out.push(block("chip", T("Urządzenie"), null, facts([[T("Rola"), T(n.kind)], [T("Model"), n.hw || (net === "mt" ? T("nieznany") : "")], [T("Działa bez przerwy"), n.up ? span(n.up) : ""], [T("Krótkofalowiec"), n.licensed ? T("tak, nie szyfruje") : ""]]), role && n.kind && h("p.note", role),
+    out.push(block("chip", T("Urządzenie"), null, facts([[T("Profil"), n.p], [T("Rola"), T(n.kind)], [T("Model"), n.hw || (net === "mt" ? T("nieznany") : "")], [T("Działa bez przerwy"), n.up ? span(n.up) : ""], [T("Krótkofalowiec"), n.licensed ? T("tak, nie szyfruje") : ""]]), role && n.kind && h("p.note", role),
       n.bat != null && (n.bat > 100 ? h("p.note", T("Zasilanie zewnętrzne") + (n.volt ? ", " + fix(n.volt, 2) + " V" : "") + ".") : meter(T("Bateria"), n.bat + "%" + (n.volt ? " · " + fix(n.volt, 2) + " V" : ""), n.bat / 100, { level: n.bat > 40 ? "ok" : n.bat > 15 ? "warn" : "bad" }))));
     if (n.chu != null) out.push(block("lora", T("Ruch w jego okolicy"), T("Zajętość kanału: przez jaką część czasu ten węzeł słyszy czyjeś nadawanie. Do 25% jest swobodnie, powyżej 50% wiadomości zaczynają ginąć. Własne nadawanie: ile czasu nadaje on sam; w paśmie 869,4–869,65 MHz wolno najwyżej 10%."),
       meter(T("Zajętość kanału"), fix(n.chu, 1) + "%", n.chu / 100, { level: n.chu < 25 ? "ok" : n.chu < 50 ? "warn" : "bad", word: n.chu < 25 ? T("swobodnie") : n.chu < 50 ? T("tłoczno") : T("przeciążony"), lo: "0%", hi: "100%" }),
@@ -251,11 +271,11 @@
 
   function drawNode(n) {
     var net = n.net, N = nerd(), m = away(n), body = [], acts = [];
-    body.push(h("p.dim", [NETS[net], T(n.kind), n.id].filter(Boolean).join(" · ")));
+    body.push(h("p.dim", [NETS[net], two() && n.p, T(n.kind), n.id].filter(Boolean).join(" · ")));
     if (N) body.push(h("div.blks", nerdNode(n)));
     else body.push(facts([
       [T("Słyszany"), n.heard ? ago(n.heard) + " (" + clock(n.heard) + ")" : ""], [T("Droga"), hops(n.hops)],
-      n.hops === 0 && n.snr != null && [T("Sygnał"), quality(net, n.snr).word], [T("Odległość"), m != null ? dist(m) + ", " + bearing(S.st.pos, n) : ""],
+      n.hops === 0 && n.snr != null && [T("Sygnał"), quality(net, n.snr, SF[n.p]).word], [T("Odległość"), m != null ? dist(m) + ", " + bearing(S.st.pos, n) : ""],
       n.alt != null && [T("Wysokość"), n.alt + " m"], [T("Bateria"), battery(n)], n.temp != null && [T("Temperatura"), fix(n.temp, 1) + " °C"], n.humid != null && [T("Wilgotność"), n.humid + "%"], n.press != null && [T("Ciśnienie"), fix(n.press, 0) + " hPa"],
       [T("Urządzenie"), n.hw], n.mqtt && [T("Droga pakietu"), T("przez internet (MQTT)")], n.key_diff && [T("Uwaga"), T("ogłosił później inny klucz; w użyciu jest pierwszy")]
     ]));
@@ -328,7 +348,8 @@
     var replyBox = h("div.mesh-reply", { hidden: true }), input = h("textarea.field", { rows: 1, enterkeyhint: "send", placeholder: T("Napisz wiadomość"), "aria-label": T("Napisz wiadomość") });
     var count = h("span.mesh-count"), sendBtn = h("button.btn.primary", { type: "submit" }, icon("send"), h("span", T("Wyślij")));
     var form = h("form.mesh-compose", { autocomplete: "off" }, input, count, sendBtn);
-    var box = h("div.mesh-chat", convs, h("div.card.mesh-room", head, msgs, replyBox, form));
+    var hintBox = h("p.note.warn.mesh-hint", { hidden: true });
+    var box = h("div.mesh-chat", convs, h("div.card.mesh-room", head, msgs, replyBox, hintBox, form));
     var reply = null, sig = "", sending = false, loadedVer = -1, loading = false, again = false;
     add(root, [seg, box]);
 
@@ -336,21 +357,27 @@
     function row(c, ic, name) {
       var on = room && room.net === S.net && room.c === c.c;
       return h("a.conv" + (on ? ".on" : "") + (c.unread ? ".unread" : ""), { href: "#/czat/" + S.net + "/" + c.c }, icon(ic),
-        h("span.t", h("b", name || "(bez nazwy)"), h("span", last(c.last))),
+        h("span.t", h("div.nm2", h("b", name || T("(bez nazwy)")), S.net === "mt" && /^dm:/.test(c.c) && two() && prof(profiles()[c.slot || 0].name)), h("span", last(c.last))),
         h("span.end", c.last && h("span.when", clock(c.last.t)), c.unread ? h("b.badge", c.unread > 999 ? "999+" : c.unread) : c.mute ? icon("volume_off", "muted") : null));
     }
     function drawConvs() {
       var n = netOf();
       if (!n) return;
-      var s = JSON.stringify([S.net, n.chans, n.dms, room && room.c]);
+      var P = S.net === "mt" ? profiles() : [];
+      var s = JSON.stringify([S.net, n.chans, n.dms, room && room.c, P.map(function (p) { return [p.name, p.ok]; })]);
       if (s === sig) return;
       sig = s;
       var top = convs.scrollTop;
       convs.textContent = "";
       add(convs, h("div.convs-head", btn(T("Szukaj"), "search", searchSheet), btn(T("Nowa"), "plus", newSheet)));
-      add(convs, [h("h3", T("Kanały")), n.chans.map(function (c) { return row(c, "hash", c.name); })]);
+      // Two profiles: the channels of each under its name.
+      if (P.length > 1) P.forEach(function (p, i) {
+        add(convs, [h("h3", h("i.key." + (i ? "mt2" : "mt")), T("Kanały") + " · " + p.name), !p.ok && h("p.note.warn", S.st.up < 60 ? T("Ten profil dopiero się uruchamia.") : T("Ten profil nie działa: zabrakło pamięci. Uruchom urządzenie ponownie.")),
+          n.chans.filter(function (c) { return c.slot === i; }).map(function (c) { return row(c, "hash", c.name); })]);
+      });
+      else add(convs, [h("h3", T("Kanały")), n.chans.map(function (c) { return row(c, "hash", c.name); })]);
       var dms = n.dms.slice();
-      if (room && room.net === S.net && /^dm:/.test(room.c) && !dms.some(function (d) { return d.c === room.c; })) dms.unshift({ c: room.c, name: room.title || room.c.slice(3), unread: 0 });
+      if (room && room.net === S.net && /^dm:/.test(room.c) && !dms.some(function (d) { return d.c === room.c; })) dms.unshift({ c: room.c, slot: room.slot, name: room.title || room.c.slice(3), unread: 0 });
       add(convs, h("h3", T("Prywatne")));
       add(convs, dms.length ? dms.map(function (c) { return row(c, "user", c.name); }) : h("p.note", T("Rozmowę prywatną zaczniesz z listy węzłów.")));
       convs.scrollTop = top;
@@ -360,10 +387,11 @@
       if (!room) return;
       var dm = /^dm:/.test(room.c);
       add(head, [h("a.icon-btn.mesh-room-back", { href: "#/czat", "aria-label": T("Rozmowy") }, icon("chevron_left")), h("div.mesh-room-icon", icon(dm ? "user" : "hash")),
-        h("div.grow.mesh-room-title", h("b", room.title || ""), h("span", [nerd() && room.id, room.sub].filter(Boolean).join(" · "))),
+        h("div.grow.mesh-room-title", h("b", room.title || ""), h("div.line", room.title !== roomProfile() && prof(roomProfile()), h("span", [nerd() && room.id, T(room.sub || "")].filter(Boolean).join(" · ")))),
         dm && iconBtn("info", T("Szczegóły węzła"), function () { showNode(room.net, room.c.slice(3)); }), iconBtn("sliders", T("Opcje rozmowy"), roomSheet)]);
     }
-    function who(m) { return m.own ? T("Ty") : m.who || "(bez nazwy)"; }
+    function roomProfile() { var p = room && room.net === "mt" && profiles()[room.slot || 0]; return p ? p.name : ""; }
+    function who(m) { return m.own ? T("Ty") : m.who || T("(bez nazwy)"); }
     function textInto(b, t) {
       var re = /@\[([^\]]{1,40})\]|(https?:\/\/[^\s<>"]+)/g, at = 0, x;
       while ((x = re.exec(t))) {
@@ -382,7 +410,7 @@
         add(b, t ? h("button.quote", { type: "button", onclick: function (e) { e.stopPropagation(); jump(m.re); } }, h("b", who(t)), h("span", t.text)) : h("div.quote", h("span", T("Odpowiedź na wcześniejszą wiadomość"))));
       }
       textInto(b, m.text);
-      if (N) add(b, h("span.raw", ["#" + m.uid, m.pk && T("pakiet {0}", m.pk), !m.own && "SNR " + m.snr + " RSSI " + m.rssi, m.mct && T("czas nadawcy {0}", full(m.mct)), bytes(m.text) + " B"].filter(Boolean).join(" · ")));
+      if (N) add(b, h("span.raw", ["#" + m.uid, m.pk && T("pakiet {0}", m.pk), m.p, !m.own && "SNR " + m.snr + " RSSI " + m.rssi, m.mct && T("czas nadawcy {0}", full(m.mct)), bytes(m.text) + " B"].filter(Boolean).join(" · ")));
       b.addEventListener("click", function (e) {
         if (e.target.closest("a, button") || String(window.getSelection())) return;
         var open = r.querySelector(".msg-acts");
@@ -408,7 +436,7 @@
         add(r, rs);
       }
       add(r, h("div.meta" + (m.st > 4 ? ".warn" : ""), (m.own ? [clock(m.t), m.st === 2 && /^dm:/.test(room.c) ? T("Nadano, czeka na potwierdzenie") : ST[m.st]]
-        : [m.t ? clock(m.t) : T("przed ustawieniem zegara"), hops(m.hops), m.hops === 0 && "SNR " + m.snr + " dB"]).filter(Boolean).join(" · ")));
+        : [m.t ? clock(m.t) : T("przed ustawieniem zegara"), hops(m.hops), m.hops === 0 && "SNR " + m.snr + " dB"]).concat(m.p && m.p !== roomProfile() ? m.p : "").filter(Boolean).join(" · ")));
       if (m.st > 4) add(r, h("button.btn.again", { type: "button", onclick: function () { this.disabled = true; act("resend", { net: room.net, uid: m.uid }).then(load).catch(load); } }, icon("refresh"), T("Wyślij ponownie")));
       return r;
     }
@@ -436,7 +464,7 @@
       api("msgs?" + q({ net: R.net, c: R.c })).then(function (j) {
         if (room !== R) return;
         loadedVer = j.msg_ver;
-        R.title = j.title; R.id = j.id; R.sub = j.sub; R.can = j.can_write; R.mute = j.mute;
+        R.title = j.title; R.id = j.id; R.slot = j.slot; R.sub = j.sub; R.can = j.can_write; R.mute = j.mute;
         if (first) R.more = j.more;
         var old = JSON.stringify(R.all);
         merge(R, j.msgs);
@@ -457,12 +485,16 @@
       if (reply) add(replyBox, [h("div.t", h("b", T("Odpowiedź do: {0}", reply.who)), h("span", reply.text)), iconBtn("close", T("Anuluj odpowiedź"), function () { reply = null; drawReply(); })]);
     }
     function compose() {
-      var n = netOf(room && room.net), max = n ? n.text_max : 200, used = bytes(input.value), tx = S.st && S.st.tx, ok = room && room.can && S.st.radio && tx;
-      count.textContent = used + "/" + max;
+      var n = netOf(room && room.net), p0 = room && room.net === "mt" && profiles()[room.slot || 0], max = p0 && p0.text_max || (n ? n.text_max : 200), used = bytes(input.value), tx = S.st && S.st.tx, ok = room && room.can && S.st.radio && tx;
+      var sf = room && (room.net === "mt" ? SF[roomProfile()] : n && n.sf);
+      count.textContent = used + "/" + max + (nerd() && sf && used ? " · " + fix(textAir(room.net, sf, used), 2) + " s" : "");
+      hintBox.hidden = used <= max;
+      hintBox.textContent = p0 && p0.sf === 11 ? T("W LongFast jedna wiadomość może mieć do {0} bajtów: dłuższe gubią się po drodze. Podziel ją na dwie.", max) : T("Wiadomość może mieć do {0} bajtów. Podziel ją na dwie.", max);
+      count.title = T("Długość w bajtach; w trybie nerd także czas nadawania");
       count.classList.toggle("over", used > max);
       form.classList.toggle("off", !ok);
       input.disabled = !ok;
-      input.placeholder = !tx ? T("Wybierz kraj w ustawieniach, żeby nadawać") : room && !room.can ? T("Nie można tu pisać") : T("Napisz wiadomość");
+      input.placeholder = !tx ? T("Wybierz kraj w ustawieniach, żeby nadawać") : room && !room.can ? T("Nie można tu pisać") : two() && roomProfile() ? T("Napisz przez {0}", roomProfile()) : T("Napisz wiadomość");
       sendBtn.disabled = !ok || sending || !input.value.trim() || used > max;
       input.style.height = "48px";
       input.style.height = Math.min(140, input.scrollHeight + 4) + "px";
@@ -504,7 +536,7 @@
           api("search?" + q({ q: i.value.trim() })).then(function (j) {
             out.textContent = "";
             add(out, j.found.length ? j.found.sort(function (a, b) { return b.m.t - a.m.t; }).map(function (f) {
-              return h("a.conv", { href: f.m.c ? "#/czat/" + f.net + "/" + f.m.c : "#/czat", onclick: closeSheet }, icon(/^dm/.test(f.m.c) ? "user" : "hash"), h("span.t", h("b", who(f.m) + " · " + (f.m.cn || NETS[f.net])), h("span", f.m.text)), h("span.end", h("span.when", clock(f.m.t))));
+              return h("a.conv", { href: f.m.c ? "#/czat/" + f.net + "/" + f.m.c : "#/czat", onclick: closeSheet }, icon(/^dm/.test(f.m.c) ? "user" : "hash"), h("span.t", h("b", who(f.m) + " · " + (f.m.cn || NETS[f.net]) + (two() && f.m.p && f.m.p !== f.m.cn ? " · " + f.m.p : "")), h("span", f.m.text)), h("span.end", h("span.when", clock(f.m.t))));
             }) : h("p.note", T("Nic nie znaleziono.")));
           }).catch(function (e) { toast(e.message); });
         }, 350);
@@ -517,7 +549,7 @@
         var t = i.value.trim().toLowerCase();
         out.textContent = "";
         var l = (S.nodes[net] || []).filter(function (n) { return n.can_write && (nodeName(n) + " " + n.id).toLowerCase().indexOf(t) >= 0; }).slice(0, 60);
-        add(out, l.length ? l.map(function (n) { return h("a.conv", { href: "#/czat/" + net + "/dm:" + n.key, onclick: closeSheet }, icon("user"), h("span.t", h("b", nodeName(n)), h("span", [n.id, hops(n.hops), ago(n.heard)].filter(Boolean).join(" · ")))); })
+        add(out, l.length ? l.map(function (n) { return h("a.conv", { href: "#/czat/" + net + "/dm:" + n.key, onclick: closeSheet }, icon("user"), h("span.t", h("b", nodeName(n)), h("span", [two() && n.p, n.id, hops(n.hops), ago(n.heard)].filter(Boolean).join(" · ")))); })
           : h("p.note", T("Prywatnie napiszesz tylko do węzłów, które ogłosiły swój klucz.")));
       }
       i.addEventListener("input", list);
@@ -547,14 +579,14 @@
   views.wezly = function (root) {
     var seg = netSeg(), i = h("input.field", { type: "search", placeholder: T("Szukaj: nazwa, identyfikator, urządzenie"), "aria-label": T("Szukaj węzła") });
     var sort = h("select.field", { "aria-label": T("Kolejność") }, [["heard", T("Ostatnio słyszane")], ["name", T("Nazwa")], ["dist", T("Odległość")], ["hops", T("Przeskoki")], ["snr", T("Siła sygnału")], ["packets", T("Liczba pakietów")]].map(function (o) { return h("option", { value: o[0] }, o[1]); }));
-    var only = h("select.field", { "aria-label": T("Które") }, [["all", T("Wszystkie")], ["fav", T("Ulubione")], ["direct", T("Słyszane wprost")], ["day", T("Z ostatniej doby")], ["pos", T("Z pozycją")], ["write", T("Do których mogę pisać")]].map(function (o) { return h("option", { value: o[0] }, o[1]); }));
+    var only = h("select.field", { "aria-label": T("Które") }, [["all", T("Wszystkie")], ["fav", T("Ulubione")], ["direct", T("Słyszane wprost")], ["day", T("Z ostatniej doby")], ["pos", T("Z pozycją")], ["write", T("Do których mogę pisać")]].concat(two() ? profiles().map(function (p) { return ["p:" + p.name, T("Profil {0}", p.name)]; }) : []).map(function (o) { return h("option", { value: o[0] }, o[1]); }));
     var note = h("p.note", { style: "margin:4px 4px 10px" }), list = h("div.card.list", { style: "padding:6px" }), shown = 100;
     add(root, [seg, h("div.nodes-head", i, only, sort), note, list]);
     function draw() {
       var all = S.nodes[S.net] || [], t = i.value.trim().toLowerCase(), o = only.value, N = nerd();
       var l = all.filter(function (n) {
         return (!t || [n.name, n.short, n.id, n.hw, T(n.kind)].join(" ").toLowerCase().indexOf(t) >= 0) &&
-          (o === "all" || (o === "fav" ? n.fav : o === "direct" ? n.hops === 0 : o === "day" ? n.heard > now() - 86400 : o === "pos" ? n.lat != null : n.can_write));
+          (o === "all" || (o === "fav" ? n.fav : o === "direct" ? n.hops === 0 : o === "day" ? n.heard > now() - 86400 : o === "pos" ? n.lat != null : o.slice(0, 2) === "p:" ? n.p === o.slice(2) : n.can_write));
       });
       var far = function (n) { var m = away(n); return m == null ? 1e12 : m; };
       var by = { heard: function (a, b) { return b.heard - a.heard; }, name: function (a, b) { return nodeName(a).localeCompare(nodeName(b), "pl"); }, dist: function (a, b) { return far(a) - far(b); },
@@ -565,7 +597,7 @@
       l.slice(0, shown).forEach(function (n) {
         var m = away(n);
         add(list, h("div.node-row", h("button.open", { type: "button", onclick: function () { drawNode(n); } }, icon(net0(n) ? "signal" : "user", "ico"),
-          h("span.grow", h("span.nm", h("span", nodeName(n)), n.short && S.net === "mt" && h("small.tag", n.short), n.fav && icon("star_fill", "ico star")),
+          h("span.grow", h("span.nm", h("span", nodeName(n)), n.short && S.net === "mt" && h("small.tag", n.short), prof(n.p), n.fav && icon("star_fill", "ico star")),
             h("span.meta", n.hops === 0 ? h("b", T("bezpośrednio")) : hops(n.hops), [T(n.kind), m != null && dist(m), battery(n), ago(n.heard), N && n.snr != null && "SNR " + n.snr, N && T("{0} pak.", num(n.packets)), N && n.id].filter(Boolean).map(function (x) { return " · " + x; })))),
           n.can_write && iconBtn("chat", T("Napisz do: {0}", nodeName(n)), function () { openRoom(S.net, "dm:" + n.key); })));
       });
@@ -738,9 +770,26 @@
     return r;
   }
 
-  var packets = [], packetsLast = 0, nerdTab = stored("nerdtab") || "pakiety";
+  var packets = [], packetsLast = 0, packetsAsked = null;
+  // Two tabs may ask at the same moment: they share the answer, or packets would be there twice.
+  function morePackets() {
+    return packetsAsked = packetsAsked || api("packets?since=" + packetsLast).then(function (j) {
+      packetsAsked = null;
+      if (j.last < packetsLast) packets = [];
+      packetsLast = j.last;
+      packets = packets.concat(j.packets).slice(-600);
+      return j.packets.length;
+    }, function (e) { packetsAsked = null; throw e; });
+  }
+  function ofReceiver(show) { return function (p) { return show === "all" || p.net === show || rxOfSf(p.net, p.sf) + "!" === show; }; }
+  function receiverSelect(f) {
+    var l = [["all", T("Obie sieci")], ["mt", NETS.mt]].concat(two() ? receivers().slice(0, 2).map(function (x) { return [x.id + "!", x.full]; }) : [], [["mc", NETS.mc]]), e = h("select.field", { "aria-label": T("Sieć") }, l.map(function (o) { return h("option", { value: o[0] }, o[1]); }));
+    e.addEventListener("input", function () { f(e.value); });
+    return e;
+  }
+  var nerdTab = stored("nerdtab") || "pakiety";
   views.nerd = function (root) {
-    var tabs = [["pakiety", T("Pakiety")], ["widmo", T("Widmo")], ["wykresy", T("Ruch")], ["liczniki", T("Liczniki")]], seg = h("div.seg.sub"), body = h("div"), sub = null;
+    var tabs = [["pakiety", T("Pakiety")], ["analiza", T("Analiza")], ["widmo", T("Widmo")], ["wykresy", T("Ruch")], ["liczniki", T("Liczniki")]], seg = h("div.seg.sub"), body = h("div"), sub = null;
     add(root, [seg, body]);
     function open(id) {
       if (sub && sub.close) sub.close();
@@ -748,42 +797,82 @@
       seg.textContent = "";
       tabs.forEach(function (t) { add(seg, h("button" + (t[0] === id ? ".on" : ""), { type: "button", onclick: function () { open(t[0]); } }, t[1])); });
       body.textContent = "";
-      sub = { pakiety: packetsTab, widmo: spectrumTab, wykresy: chartsTab, liczniki: countersTab }[id](body);
+      sub = { pakiety: packetsTab, analiza: analysisTab, widmo: spectrumTab, wykresy: chartsTab, liczniki: countersTab }[id](body);
     }
     open(tabs.some(function (t) { return t[0] === nerdTab; }) ? nerdTab : "pakiety");
     return { state: function () { if (sub.state) sub.state(); }, close: function () { if (sub.close) sub.close(); }, refresh: quiet };
   };
 
   function packetsTab(root) {
-    var show = "all", hold = false, openSeq = 0, tb = h("tbody"), hint = h("p.note", { style: "margin:0 4px 10px" });
-    var sel = h("select.field", { "aria-label": T("Sieć") }, [["all", T("Obie sieci")], ["mt", "Meshtastic"], ["mc", "MeshCore"]].map(function (o) { return h("option", { value: o[0] }, o[1]); }));
+    var show = "all", find = "", hold = false, openSeq = 0, tb = h("tbody"), hint = h("p.note", { style: "margin:0 4px 10px" });
+    var sel = receiverSelect(function (v) { show = v; draw(); });
+    var text0 = h("input.field", { type: "search", placeholder: T("Szukaj: nadawca, rodzaj"), "aria-label": T("Szukaj: nadawca, rodzaj"), oninput: function () { find = this.value.trim().toLowerCase(); draw(); } });
     var pause = btn(T("Zatrzymaj"), null, function () { hold = !hold; pause.lastChild.textContent = hold ? T("Wznów") : T("Zatrzymaj"); if (!hold) load(); });
-    sel.addEventListener("input", function () { show = sel.value; draw(); });
-    add(root, [h("div.nodes-head", sel, pause, btn(T("Zapisz"), "download", function () { save("multimesh-pakiety.json", JSON.stringify(packets, null, 1)); })), hint,
+    add(root, [h("div.nodes-head", sel, text0, pause, btn(T("Zapisz"), "download", function () { save("multimesh-pakiety.json", JSON.stringify(packets, null, 1)); })), hint,
       h("div.card.pk-wrap", h("table.pk", h("thead", h("tr", [T("Czas"), T("Sieć"), T("Co"), T("Od"), T("Do"), T("Skoki"), "SNR", "RSSI", T("Odch."), "B", "ms"].map(function (t, i) { return h(i > 4 ? "th.num" : "th", t); }))), tb))]);
     function draw() {
-      var l = packets.filter(function (p) { return show === "all" || p.net === show; });
+      var l = packets.filter(ofReceiver(show)).filter(function (p) { if (!find) return true; var r = packet(p); return (r.what + " " + r.who + " " + (r.to || "")).toLowerCase().indexOf(find) >= 0; });
       hint.textContent = T("Każdy pakiet, który radio zdekodowało, najnowsze u góry. Dotknij wiersza, żeby zobaczyć całość. Widać {0}.", l.length);
       tb.textContent = "";
       l.slice(-200).reverse().forEach(function (p) {
         var r = packet(p);
         add(tb, h("tr.p", { onclick: function () { openSeq = openSeq === p.seq ? 0 : p.seq; draw(); } }, h("td", p.t ? hm(p.t) + ":" + pad(new Date(p.t * 1000).getSeconds()) : "+" + Math.round(p.up / 1000) + " s"),
-          h("td", h("i.key." + (p.tx ? "tx" : p.net)), p.tx ? T("nadany") : NETS[p.net]), h("td", p.st === 2 ? (r.what ? r.what + ", " : "") + T("powtórzony") : r.what), h("td", r.who), h("td", r.to || ""), h("td.num", r.hops >= 0 ? r.hops : ""),
+          h("td", h("i.key." + (p.tx ? "tx" : rxOfSf(p.net, p.sf))), p.tx ? T("nadany") : p.net === "mt" && two() ? nameOfSf(p.sf) : NETS[p.net]), h("td", p.st === 2 ? (r.what ? r.what + ", " : "") + T("powtórzony") : r.what), h("td", r.who), h("td", r.to || ""), h("td.num", r.hops >= 0 ? r.hops : ""),
           h("td.num", p.tx ? "" : fix(p.snr, 1)), h("td.num", p.tx ? "" : p.rssi), h("td.num", p.tx ? "" : fix(p.cfo, 0)), h("td.num", p.d.length / 2), h("td.num", p.air)));
-        if (p.seq === openSeq) add(tb, h("tr", h("td.x", { colspan: 11 }, facts([[T("Stan"), p.tx ? T("nadany przez nas") : PKS[p.st]], [T("Kodowanie"), "4/" + (p.cr + 4)], !p.tx && [T("Preambuła"), T("{0} symboli", p.pre)]].concat(r.extra)), h("span.raw", p.d.replace(/(..)/g, "$1 ").trim()))));
+        if (p.seq === openSeq) add(tb, h("tr", h("td.x", { colspan: 11 }, facts([[T("Stan"), p.tx ? T("nadany przez nas") : PKS[p.st]], [T("Modulacja"), "SF" + p.sf + (p.net === "mt" ? ", " + nameOfSf(p.sf) : "") + ", 4/" + (p.cr + 4)], !p.tx && [T("Preambuła"), T("{0} symboli", p.pre)]].concat(r.extra)), h("span.raw", p.d.replace(/(..)/g, "$1 ").trim()))));
       });
       if (!l.length) add(tb, h("tr", h("td.x", { colspan: 11 }, T("Czekam na pierwszy pakiet…"))));
     }
     function load() {
       if (hold) return;
-      api("packets?since=" + packetsLast).then(function (j) {
-        if (j.last < packetsLast) packets = [];
-        packetsLast = j.last;
-        if (j.packets.length) { packets = packets.concat(j.packets).slice(-600); draw(); }
-      }).catch(quiet);
+      morePackets().then(function (n) { if (n) draw(); }).catch(quiet);
     }
     Promise.all([loadNodes("mt"), loadNodes("mc")]).then(draw, draw);
     draw(); load();
+    return { state: load };
+  }
+
+  // One measure by name, the largest first.
+  function bars1(list, fmt) {
+    var top = Math.max.apply(null, list.map(function (x) { return x[1]; }).concat(0.0001));
+    return h("div.rows", list.length ? list.map(function (x) { return h("div.r", h("div", h("span", x[0]), h("b", fmt(x))), h("div.m-bar", h("i", { style: "width:" + x[1] / top * 100 + "%" }))); }) : h("p.note", T("Czekam na pierwszy pakiet…")));
+  }
+  function analysisTab(root) {
+    var show = "all", sel = receiverSelect(function (v) { show = v; draw(); }), hint = h("p.note", { style: "margin:0 4px 10px" }), types = h("div"), who = h("div"), ways = h("div"), sig = h("div");
+    function card(t, note, body) { return h("section.card.set", h("h2", t), body, h("p.note", note)); }
+    // How long a text is on the air, with each profile.
+    var len = h("input", { type: "range", min: 1, max: 200, value: 40, "aria-label": T("Długość tekstu") }), calc = h("div"), lenText = h("b");
+    function reckon() {
+      var n = +len.value, lim = S.st && S.st.air_limit / 1000 || 324;
+      lenText.textContent = T("{0} B tekstu", n);
+      calc.textContent = "";
+      add(calc, bars1(Object.keys(SF).map(function (k) { return [k + ", SF" + SF[k], textAir("mt", SF[k], n), SNR_MIN[SF[k]]]; }).concat([[NETS.mc + ", SF8", textAir("mc", 8, Math.min(n, 150)), SNR_MIN[8]]]), function (x) { return T("{0} s · {1} na godzinę · od {2} dB", fix(x[1], 2), num(Math.floor(lim / x[1])), fix(x[2], 1)); }));
+    }
+    len.addEventListener("input", reckon);
+    add(root, [h("div.nodes-head", sel, btn(T("Zapisz raport"), "download", report)), hint, h("div.cols",
+      card(T("Rodzaje pakietów"), T("Udział w czasie zajętego eteru."), types), card(T("Kto nadaje najwięcej"), T("Czas w eterze z powtórzeniami przez inne węzły, o ile było je słychać."), who),
+      card(T("Przeskoki"), T("Przez ile węzłów przeszły pakiety, zanim tu dotarły."), ways), card(T("Zapas sygnału"), T("O ile dB pakiety były powyżej granicy odbioru swojego profilu."), sig),
+      card(T("Kalkulator czasu nadawania"), T("Im wolniejszy profil, tym słabszy sygnał da się odebrać, ale wiadomość dłużej zajmuje eter. Liczba na godzinę to Twój limit."), h("div.set", h("label.f", lenText, len), calc)))]);
+    function sumBy(l, key, val) { var o = {}; l.forEach(function (p) { var k = key(p); if (k) o[k] = (o[k] || 0) + val(p); }); return Object.keys(o).map(function (k) { return [k, o[k]]; }).sort(function (a, b) { return b[1] - a[1]; }); }
+    function draw() {
+      var l = packets.filter(ofReceiver(show)).filter(function (p) { return !p.tx; }), good = l.filter(function (p) { return p.st !== 3; }).map(function (p) { var r = packet(p); return { p: p, r: r }; }), air = l.reduce(function (a, p) { return a + p.air; }, 0) || 1;
+      var t0 = l.length && l[0].t, span0 = t0 ? now() - t0 : 0;
+      hint.textContent = T("Z pakietów, które ma ta strona: {0}.", l.length) + (span0 > 60 ? " " + T("Najstarszy sprzed {0}.", span(span0)) : "");
+      var put = function (e, x) { e.textContent = ""; add(e, x); }, one = function () { return 1; };
+      put(types, bars1(sumBy(l, function (p) { return packet(p).what || T("pakiet"); }, function (p) { return p.air; }).slice(0, 10), function (x) { return fix(x[1] / air * 100, 0) + "%"; }));
+      var count = {}; good.forEach(function (x) { count[x.r.who] = (count[x.r.who] || 0) + 1; });
+      put(who, bars1(sumBy(good, function (x) { return x.r.who; }, function (x) { return x.p.air; }).slice(0, 10), function (x) { return fix(x[1] / 1000, 1) + " s · " + plural(count[x[0]], "pakiet|pakiety|pakietów"); }));
+      put(ways, bars1(sumBy(good.filter(function (x) { return x.r.hops >= 0; }), function (x) { return x.r.hops > 6 ? "7+" : String(x.r.hops); }, one).sort(function (a, b) { return parseInt(a[0], 10) - parseInt(b[0], 10); }).map(function (x) { return [x[0] === "7+" ? "7+" : hops(+x[0]), x[1]]; }), function (x) { return num(x[1]); }));
+      var m = good.map(function (x) { return x.p.snr - (SNR_MIN[x.p.sf] || -10); }), part = function (lo, hi) { return m.filter(function (v) { return v >= lo && v < hi; }).length; };
+      put(sig, bars1(m.length ? [[T("bardzo dobry") + ", 15+ dB", part(15, 99)], [T("dobry") + ", 8–15 dB", part(8, 15)], [T("słaby") + ", 3–8 dB", part(3, 8)], [T("na granicy odbioru"), part(-99, 3)]] : [], function (x) { return num(x[1]); }));
+    }
+    // Only counters: no names, keys, addresses or texts.
+    function report() {
+      api("stats").then(function (j) { delete j.wifi; delete j.store.oldest; save("multimesh-raport.json", JSON.stringify({ profiles: profiles().map(function (p) { return p.name; }), stats: j }, null, 1)); }).catch(function (e) { toast(e.message); });
+    }
+    function load() { morePackets().then(function (n) { if (n) draw(); }).catch(quiet); }
+    Promise.all([loadNodes("mt"), loadNodes("mc")]).then(draw, draw);
+    reckon(); draw(); load();
     return { state: load };
   }
 
@@ -902,20 +991,21 @@
     return { el: box, set: function (d, st) { data = d; step = st; ends = now(); draw(); }, draw: draw };
   }
   function chartsTab(root) {
-    var a = chart(T("Odebrane pakiety"), T("Liczba poprawnych pakietów na 10 minut, ostatnia doba."), [{ name: "Meshtastic", key: "mt" }, { name: "MeshCore", key: "mc" }], function (v) { return num(Math.round(v)); });
-    var b = chart(T("Zajętość eteru"), T("Jaką część czasu zajmowały pakiety, które urządzenie usłyszało lub nadało."), [{ name: "Meshtastic", key: "mt" }, { name: "MeshCore", key: "mc" }, { name: T("Nasze nadawanie"), key: "tx" }], function (v) { return fix(v, v < 10 ? 1 : 0) + "%"; });
+    var both = two(), rx = receivers().map(function (x) { return { name: x.full, key: x.id }; });
+    var a = chart(T("Odebrane pakiety"), T("Liczba poprawnych pakietów na 10 minut, ostatnia doba."), rx, function (v) { return num(Math.round(v)); });
+    var b = chart(T("Zajętość eteru"), T("Jaką część czasu zajmowały pakiety, które urządzenie usłyszało lub nadało."), rx.concat([{ name: T("Nasze nadawanie"), key: "tx" }]), function (v) { return fix(v, v < 10 ? 1 : 0) + "%"; });
     var e = chart(T("Szum tła"), T("Najniższy poziom sygnału w każdych 10 minutach, w dBm. Im niżej, tym lepiej słychać słabe węzły."), [{ name: T("Szum"), key: "mt" }], function (v, axis) { return fix(v, axis ? 0 : 1) + (axis ? "" : " dBm"); }, { line: true });
     var tiles = h("div.tiles"), n = 0;
     add(root, [tiles, h("div.cols", a.el, b.el, e.el)]);
     function load() {
       api("stats").then(function (j) {
         var H = j.hist, sum = function (k) { return H.good.reduce(function (s, x) { return s + x[k]; }, 0); };
-        a.set(H.good, H.step);
-        b.set(H.air.map(function (x, i) { var ms = (i === H.air.length - 1 ? Math.max(30, H.now) : H.step) * 10; return x.map(function (v) { return Math.min(100, v / ms); }); }), H.step);
+        a.set(H.good.map(function (x) { return both ? [x[0], x[2], x[1]] : [x[0] + x[2], x[1]]; }), H.step);
+        b.set(H.air.map(function (x) { return both ? [x[0], x[3], x[1], x[2]] : [x[0] + x[3], x[1], x[2]]; }).map(function (x, i) { var ms = (i === H.air.length - 1 ? Math.max(30, H.now) : H.step) * 10; return x.map(function (v) { return Math.min(100, v / ms); }); }), H.step);
         e.set(H.noise.map(function (v) { return [v || null]; }), H.step);
         tiles.textContent = "";
-        add(tiles, [["Meshtastic", num(sum(0)), T("pakietów, {0} w godzinę", plural(j.nets[0].senders, "nadawca|nadawców|nadawców"))], ["MeshCore", num(sum(1)), T("pakietów, {0} w godzinę", plural(j.nets[1].senders, "nadawca|nadawców|nadawców"))],
-          [T("Nasze nadawanie"), fix(j.air.used / 1000, 1) + " s", T("z {0} s w tej godzinie", j.air.limit / 1000)], [T("Naraz z obu sieci"), num(j.radio.mixed), T("nakładających się par")]].map(function (t) { return h("div.tile", h("span", t[0]), h("b", t[1]), h("small", t[2])); }));
+        add(tiles, receivers().map(function (x) { var k = { mt: 0, mc: 1, mt2: 2 }[x.id]; return [x.full, num(sum(k)), T("pakietów, {0} w godzinę", plural(j.nets[k] ? j.nets[k].senders : 0, "nadawca|nadawców|nadawców"))]; }).concat([
+          [T("Nasze nadawanie"), fix(j.air.used / 1000, 1) + " s", T("z {0} s w tej godzinie", j.air.limit / 1000)], [T("Naraz z obu sieci"), num(j.radio.mixed), T("nakładających się par")]]).map(function (t) { return h("div.tile", h("span", t[0]), h("b", t[1]), h("small", t[2])); }));
       }).catch(quiet);
     }
     var re = function () { a.draw(); b.draw(); e.draw(); };
@@ -927,17 +1017,25 @@
     var box = h("div.cols"), n = 0;
     add(root, box);
     function card(t, rows) { return h("section.card.set", h("h2", t), facts(rows)); }
+    function cpuCard(s) {
+      var P = profiles(), slow = P.length > 1 ? P.slice().sort(function (a, b) { return b.sf - a.sf; })[0] : P[0] && P[0].sf >= 10 ? P[0] : null, fast = P.filter(function (p) { return p !== slow; })[0];
+      var label = { mesh_radio: T("Odczyt radia"), modem_mt: fast ? T("Filtr i dekoder {0}", fast.name) : T("Filtr Meshtastic"), modem_mt2: slow ? T("Dekoder {0}", slow.name) : "", modem_mc: T("Dekoder MeshCore"), mesh_svc: T("Wiadomości i szyfrowanie") };
+      return h("section.card.set", h("h2", T("Procesor")), [1, 0].map(function (c) {
+        var l = s.tasks.filter(function (t) { return t.core === c && label[t.id]; }), rest = Math.max(0, s.cpu[c] - l.reduce(function (a, t) { return a + t.part; }, 0));
+        return h("div.set", meter(T("Rdzeń {0}", c), fix(s.cpu[c] * 100, 0) + "%", s.cpu[c], { level: s.cpu[c] < 0.85 ? "ok" : s.cpu[c] < 0.95 ? "warn" : "bad" }), facts(l.map(function (t) { return [label[t.id], fix(t.part * 100, 0) + "%"]; }).concat([[c ? T("Reszta") : T("Wi-Fi, strona i reszta"), fix(rest * 100, 0) + "%"]])));
+      }));
+    }
     function load() {
       api("stats").then(function (j) {
         var r = j.radio, s = j.sys, d = j.store, m = r.minute, lost = m.tx + m.fifo + m.spi + m.other;
         box.textContent = "";
-        add(box, j.nets.map(function (x) {
-          return card(NETS[x.id], [[T("Częstotliwość"), fix(x.freq / 1e6, 3) + " MHz"], [T("Modulacja"), "SF" + x.sf + ", " + fix(x.bw / 1000, 1) + " kHz, 4/" + x.cr], [T("Preambuła, słowo sieci"), T("{0} symboli", x.pre) + ", 0x" + x.sync.toString(16)], [T("Moc nadawania"), x.dbm + " dBm"],
-            [T("Pakiety dobre / uszkodzone"), num(x.good) + " / " + num(x.bad)], [T("Odczytane / bez klucza"), num(x.readable) + " / " + num(x.no_key)], [T("Nadane"), num(x.sent)], [T("Podejrzenia preambuły"), num(x.candidates)], [T("Synchronizacje / nagłówki"), num(x.syncs) + " / " + num(x.headers)],
+        add(box, j.nets.slice().sort(function (a, b) { return (a.id === "mc") - (b.id === "mc"); }).map(function (x) {
+          return card((receivers().filter(function (y) { return y.id === x.id; })[0] || { full: NETS.mt }).full, [!x.ok && [T("Stan"), T("nie odbiera")], [T("Częstotliwość"), fix(x.freq / 1e6, 3) + " MHz"], [T("Modulacja"), "SF" + x.sf + ", " + fix(x.bw / 1000, 1) + " kHz, 4/" + x.cr], [T("Preambuła, słowo sieci"), T("{0} symboli", x.pre) + ", 0x" + x.sync.toString(16)], [T("Moc nadawania"), x.dbm + " dBm"],
+            [T("Pakiety dobre / uszkodzone"), num(x.good) + " / " + num(x.bad)], [T("Odczytane / bez klucza"), num(x.readable) + " / " + num(x.no_key)], x.id !== "mt2" && [T("Nadane"), num(x.sent)], [T("Podejrzenia preambuły"), num(x.candidates)], [T("Synchronizacje / nagłówki"), num(x.syncs) + " / " + num(x.headers)],
             [T("Odchylenie nośnej"), fix(x.cfo, 0) + " Hz (" + fix(x.cfo_min, 0) + "…" + fix(x.cfo_max, 0) + ")"], [T("Obciążenie rdzenia"), fix(x.load * 100, 0) + "%"], [T("Opóźnienie teraz / najwyższe"), x.lag + " / " + x.lag_max + " ms"], [T("Odrzucone z braku miejsca"), num(x.dropped)]]);
         }), card("Radio LR2021", [[T("Stan"), r.ok ? T("odbiera") : r.error ? T(r.error) : T("nie odbiera")], [T("Oprogramowanie układu"), r.rom], ["SPI", r.spi / 1e6 + " MHz"], [T("Poziom na antenie"), T("{0} dBm, wzmocnienie {1}", fix(r.rssi, 1), r.gain)], [T("Poprawka kwarcu"), fix(r.ppb / 1000, 1) + " ppm"],
           [T("Bufor radia, najwyżej"), T("{0} z {1}", r.fifo, "1024 B")], [T("Najdłuższa przerwa odczytu"), num(r.gap_us) + " µs"], [T("Wznowienia odbioru"), num(r.restarts)], [T("Utraty próbek / błędy SPI"), r.losses + " / " + r.bus], [T("Bez odbioru w ostatniej minucie"), num(lost) + " ms" + (m.tx ? ", " + T("z tego nadawanie {0}", num(m.tx)) : "")], [T("Próbki pominięte"), num(r.skipped) + " ms"], [T("Pakiety naraz (także z obu sieci)"), r.pairs + " (" + r.mixed + ")"]]),
-          card(T("Pamięć wiadomości"), [[T("Wiadomości"), num(d.messages)], [T("Zajęte"), T("{0} z {1}", d.fill + "%", size(d.bytes))], [T("Najstarsza"), d.oldest ? full(d.oldest) : ""], [T("Dziennik węzłów"), d.node_fill + "%"], [T("Kasowania sektorów"), num(d.erases)], [T("Nieudane zapisy"), String(d.failed)], [T("Utracone wiadomości"), String(d.lost)]]),
+          cpuCard(s), card(T("Pamięć wiadomości"), [[T("Wiadomości"), num(d.messages)], [T("Zajęte"), T("{0} z {1}", d.fill + "%", size(d.bytes))], [T("Najstarsza"), d.oldest ? full(d.oldest) : ""], [T("Dziennik węzłów"), d.node_fill + "%"], [T("Kasowania sektorów"), num(d.erases)], [T("Nieudane zapisy"), String(d.failed)], [T("Utracone wiadomości"), String(d.lost)]]),
           card(T("Urządzenie"), [[T("Temperatura układu"), fix(s.temp, 0) + " °C"], [T("Czas pracy"), span(s.up)], [T("Ostatni start"), T(s.reset)], [T("Szybka pamięć wolna"), T("{0} (najmniej {1})", size(s.ram), size(s.ram_min))], [T("Największy blok"), size(s.ram_block)], [T("PSRAM wolna"), T("{0} (najmniej {1})", size(s.psram), size(s.psram_min))],
             [T("Program"), T("{0} z {1}", s.version, s.built)], ["ESP-IDF", s.idf], [T("Kopia programu"), s.slot], ["Wi-Fi", T("kanał {0}", j.wifi.ch) + (j.wifi.rssi ? ", " + j.wifi.rssi + " dBm" : "") + ", " + T("gości: {0}", j.wifi.clients)]]));
       }).catch(quiet);
@@ -1026,7 +1124,7 @@
         h("div.btns", field(T("Szerokość"), lat), field(T("Długość"), lon)),
         h("div.btns", btn(T("Zapisz wpisane"), "check", function () { if (isNaN(val(lat)) || isNaN(val(lon))) { toast(T("Wpisz obie liczby, np. 52,4064 i 16,9252.")); return; } Gps.stop(); dev({ lat: val(lat), lon: val(lon) }); }), p && btn(T("Usuń położenie"), "trash", function () { Gps.stop(); dev({ lat: 999, lon: 999 }, T("Położenie usunięte")); })),
         h("h3", T("Udostępnianie innym")),
-        field(T("Wysyłaj do Meshtastic"), h("select.field", { onchange: function () { var v = +this.value, back = this; if (!v) { dev({ share_min: 0 }, T("Udostępnianie wyłączone")); return; } sure(T("Udostępniać położenie?"), T("Zobaczą je wszyscy na głównym kanale Meshtastic, także obcy. Dokładność ustawisz niżej."), T("Udostępniaj"), function () { dev({ share_min: v }, T("Udostępnianie włączone")); }, false); back.value = d.share_min; } }, opts([[0, T("Nie")], [5, T("Co 5 minut")], [15, T("Co 15 minut")], [30, T("Co 30 minut")], [60, T("Co godzinę")]], d.share_min)), T("W ruchu tak często, jak wybierzesz; w miejscu raz na godzinę. Z GPS telefonu tylko, gdy położenie jest świeższe niż pół godziny.")),
+        field(T("Wysyłaj do Meshtastic"), h("select.field", { onchange: function () { var v = +this.value, back = this; if (!v) { dev({ share_min: 0 }, T("Udostępnianie wyłączone")); return; } sure(T("Udostępniać położenie?"), T("Zobaczą je wszyscy na głównym kanale Meshtastic, także obcy. Dokładność ustawisz niżej."), T("Udostępniaj"), function () { dev({ share_min: v }, T("Udostępnianie włączone")); }, false); back.value = d.share_min; } }, opts([[0, T("Nie")], [5, T("Co 5 minut")], [15, T("Co 15 minut")], [30, T("Co 30 minut")], [60, T("Co godzinę")], [360, T("Co 6 godzin")], [720, T("Co 12 godzin")], [1440, T("Co 24 godziny")], [2880, T("Co 48 godzin")]], d.share_min)), T("Do godziny: w ruchu tak często, jak wybierzesz, a w miejscu raz na godzinę. Dłuższe odstępy są stałe. Położenie z GPS telefonu musi być świeższe niż pół godziny; starsze czeka, aż znów otworzysz tę stronę.")),
         toggle(T("Dołączaj do ogłoszeń MeshCore"), T("MeshCore wysyła położenie razem z ogłoszeniem."), mc.position, function (on) { net("mc", { position: on }); }),
         field(T("Jak dokładnie"), h("select.field", { onchange: function () { dev({ share_bits: +this.value }); } }, opts([[32, T("Dokładnie")], [19, T("Z dokładnością ±50 m")], [16, T("Z dokładnością ±350 m")], [14, T("Z dokładnością ±1,5 km")], [13, T("Z dokładnością ±3 km")]], d.share_bits)), T("Dotyczy obu sieci. Na Twojej mapie zawsze widać dokładne miejsce.")),
         p && btn(T("Wyślij teraz do Meshtastic"), "send", function () { sure(T("Wysłać położenie?"), T("Zobaczą je wszyscy na głównym kanale Meshtastic."), T("Wyślij"), function () { act("position", {}, T("Wysłano położenie")).catch(quiet); }, false); }));
@@ -1074,7 +1172,10 @@
         return [h("b", NETS[n.id]), n.chans.map(function (c, i) {
           return h("div.chan", icon(c.open ? "hash" : "lock"), h("span.grow", h("b", c.name), h("small", (c.open ? T("publiczny") : T("własny klucz")) + (nerd() ? " · " + T("skrót {0}", "0x" + tohex([c.hash])) + " · " + T("klucz {0}", c.key || T("brak")) : ""))),
             iconBtn(c.mute ? "volume_off" : "volume", c.mute ? T("Włącz powiadomienia") : T("Wycisz"), function () { act("chan", { net: n.id, mute: i }).then(load).catch(quiet); }),
-            iconBtn("link", T("Kopiuj link do udostępnienia"), function () { copy(n.id === "mt" ? mtLink(c, C.presets[mt.preset].name) : "meshcore://channel/add?" + q({ name: c.name, secret: c.key }), T("Link kanału skopiowany")); }),
+            (n.id === "mt" ? [mt.preset].concat(mt.preset2 >= 0 ? mt.preset2 : []) : [-1]).map(function (p, k, all) {
+              var name = p >= 0 ? C.presets[p].name : "", t = T("Kopiuj link do udostępnienia") + (all.length > 1 ? " (" + name + ")" : "");
+              return iconBtn("link", t, function () { copy(p >= 0 ? mtLink(c, name) : "meshcore://channel/add?" + q({ name: c.name, secret: c.key }), T("Link kanału skopiowany") + (all.length > 1 ? " (" + name + ")" : "")); });
+            }),
             i > 0 && iconBtn("trash", T("Usuń kanał"), function () { sure(T("Usunąć kanał?"), T("Kanał {0} zniknie razem z kluczem. Wiadomości zostaną w pamięci, ale zobaczysz je dopiero po ponownym dodaniu kanału.", c.name), T("Usuń"), function () { act("chan", { net: n.id, del: i }, T("Kanał usunięty")).then(load).catch(quiet); }); }));
         })];
       };
@@ -1097,10 +1198,13 @@
         } catch (e) { toast(T("W tym linku nie ma kanału do dodania.")); }
       }, "primary")]);
     }
+    function presets(N) { return C.presets.map(function (p, i) { return [i, p.name + (p.name === "ShortSlow" ? " " + T("(polskie sieci)") : p.name === "LongFast" ? " " + T("(domyślny na świecie)") : "") + (N ? ", SF" + p.sf : "")]; }); }
     function radioCard(N, d, mt, mc) {
-      var hours = [[0, T("Tylko ręcznie")], [3, T("Co 3 godziny")], [6, T("Co 6 godzin")], [12, T("Co 12 godzin")], [24, T("Raz na dobę")]], region = text(mc.region, 23, { placeholder: T("np. pl") });
+      var hours = [[0, T("Tylko ręcznie")], [3, T("Co 3 godziny")], [6, T("Co 6 godzin")], [12, T("Co 12 godzin")], [24, T("Co 24 godziny")], [48, T("Co 48 godzin")]], region = text(mc.region, 23, { placeholder: T("np. pl") });
       return card("lora", T("Nadawanie i odbiór"), field(T("Kraj"), h("select.field", { onchange: function () { dev({ country: this.value }); } }, opts(d.country ? LANDS : LANDS.concat([["", T("— wybierz —")]]).reverse().filter(function (x, i) { return i === 0 || x[0]; }).slice(0, 1).concat(LANDS), d.country)), T("Od kraju zależy, czy w tym paśmie wolno nadawać.")),
-        field(T("Profil Meshtastic"), h("select.field", { onchange: function () { net("mt", { preset: +this.value }); } }, opts(C.presets.map(function (p, i) { return [i, p.name + (p.name === "ShortSlow" ? " " + T("(polskie sieci)") : p.name === "LongFast" ? " " + T("(domyślny na świecie)") : "") + (N ? ", SF" + p.sf : "")]; }), mt.preset)), T("Musi być taki sam jak u osób, z którymi piszesz.")),
+        field(T("Profil Meshtastic 1"), h("select.field", { onchange: function () { var v = +this.value; net("mt", mt.preset2 === v ? { preset: v, preset2: mt.preset } : { preset: v }); } }, opts(presets(N), mt.preset)), T("Musi być taki sam jak u osób, z którymi piszesz.")),
+        field(T("Profil Meshtastic 2 (nieobowiązkowy)"), h("select.field", { onchange: function () { net("mt", { preset2: +this.value }); } }, opts([[-1, T("Wyłączony")]].concat(presets(N).filter(function (p) { return p[0] !== mt.preset; })), mt.preset2)), T("Urządzenie słucha wtedy obu profili naraz, a w czacie każdy ma osobne kanały. Ogłoszenia idą do obu, położenie tylko do pierwszego.")),
+        mt.preset2 >= 0 && C.presets[mt.preset].sf + C.presets[mt.preset2].sf > 20 && h("p.note.warn", T("MediumSlow i LongFast razem to najwięcej, ile urządzenie potrafi policzyć. Przy dużym ruchu część pakietów może przepaść.")),
         toggle(T("Potwierdzaj wiadomości prywatne"), T("Nadawca zobaczy, że wiadomość dotarła."), mt.ack && mc.ack, function (on) { act("cfg/net", { net: "mt", ack: on }).then(function () { return net("mc", { ack: on }); }).catch(quiet); }),
         toggle(T("Odpowiadaj na pytania innych węzłów"), T("Meshtastic: nazwa, klucz i trasa, a położenie tylko, gdy je wpiszesz."), mt.answer, function (on) { net("mt", { answer: on }); }),
         field(T("Ogłaszaj się w Meshtastic"), h("select.field", { onchange: function () { net("mt", { announce_h: +this.value }); } }, opts(hours, mt.announce_h))),
@@ -1184,7 +1288,7 @@
     return G;
   })();
 
-  // ---------------------------------------------------------------- assistant and PIN
+  // ---------------------------------------------------------------- first start and PIN
 
   var wizard = false;
   function startWizard() {
@@ -1207,7 +1311,7 @@
     }
     function land() {
       var s = h("select.field", opts(LANDS, D.country));
-      page(T("Gdzie jesteś?"), T("Od kraju zależy, czy w paśmie 869 MHz wolno nadawać i jaki profil jest tam w użyciu."), s, function () { D.country = s.value; step++; show(); });
+      page(T("Gdzie jesteś?"), T("Od kraju zależy, czy w paśmie 869 MHz wolno nadawać i jaki profil jest tam w użyciu."), [s, h("p.note", T("To wersja eksperymentalna. Przed wyborem kraju podłącz antenę 868 MHz i sprawdź lokalne przepisy radiowe. Nie polegaj na tym urządzeniu w sytuacjach alarmowych."))], function () { D.country = s.value; step++; show(); });
     }
     function wifi() {
       var box = h("div.set"), ap = text(D.ap, 63, { type: "password", placeholder: T("Hasło, co najmniej 8 znaków (nieobowiązkowe)"), autocomplete: "new-password" }), ssid = text(D.ssid, 32, { placeholder: T("Nazwa sieci") }), pass = text(D.pass, 64, { type: "password", placeholder: T("Hasło sieci"), autocomplete: "off" });
@@ -1270,14 +1374,14 @@
     $("nav-unread").textContent = unread > 99 ? "99+" : unread;
     document.title = (unread ? "(" + unread + ") " : "") + "Wayven Multi Mesh";
     $("nav-nerd").hidden = !nerd();
-    var sig = st.nets.map(function (n) { return n.sig ? [n.sig.snr, n.sf] : 0; }), gps = Gps.on() ? Gps.error ? "bad" : st.pos && st.pos.age >= 0 && st.pos.age < 300 ? "ok" : "wait" : "";
+    var R = receivers(), sig = R.map(function (n) { return n.sig ? [n.name, n.sig.snr, n.sf] : n.name; }), gps = Gps.on() ? Gps.error ? "bad" : st.pos && st.pos.age >= 0 && st.pos.age < 300 ? "ok" : "wait" : "";
     var now1 = JSON.stringify([st.radio, sig, gps]);
     if (chips.dataset.now !== now1) {            // only when something changed: a tap must not lose its button
       chips.dataset.now = now1;
       chips.textContent = "";
       add(chips, [gps && h("a.st.one." + gps, { href: "#/ustawienia", title: T("GPS tego telefonu"), "aria-label": T("GPS tego telefonu") }, icon("pin")),
-        h("button.st.sig" + (st.radio ? "" : ".bad"), { type: "button", title: T("Radio teraz"), "aria-label": st.radio ? st.nets.map(function (n) { return NETS[n.id] + ": " + signalWord(n); }).join(", ") : T("Radio nie działa"), onclick: radioSheet },
-          st.radio ? st.nets.map(function (n) { return h("span.sg." + n.id, h("em", n.id.toUpperCase()), bars(signalLevel(n))); }) : [h("i"), h("span", T("Radio nie działa"))]),
+        h("button.st.sig" + (st.radio ? "" : ".bad"), { type: "button", title: T("Radio teraz"), "aria-label": st.radio ? R.map(function (n) { return n.full + ": " + signalWord(n); }).join(", ") : T("Radio nie działa"), onclick: radioSheet },
+          st.radio ? R.map(function (n) { return h("span.sg." + n.id, n.id !== "mt2" && h("em", n.net.toUpperCase()), bars(signalLevel(n))); }) : [h("i"), h("span", T("Radio nie działa"))]),
         themeButton()]);
     }
     airStrip(st);
@@ -1286,8 +1390,8 @@
     banner();
   }
   // Signal of one network: the strongest packet of the last quarter of an hour, as 0 to 4 bars.
-  function signalLevel(n) { return n.sig ? [1, 2, 3, 4][[3, 8, 15].filter(function (x) { return quality(n.id, n.sig.snr).margin >= x; }).length] : 0; }
-  function signalWord(n) { return n.sig ? quality(n.id, n.sig.snr).word : T("cisza"); }
+  function signalLevel(n) { return n.sig ? [1, 2, 3, 4][[3, 8, 15].filter(function (x) { return quality(n.net, n.sig.snr, n.sf).margin >= x; }).length] : 0; }
+  function signalWord(n) { return n.sig ? quality(n.net, n.sig.snr, n.sf).word : T("cisza"); }
   function bars(level) { return h("span.bars", { "aria-hidden": "true" }, [1, 2, 3, 4].map(function (i) { return h("i" + (i <= level ? ".on" : "")); })); }
   function isDark() { var t = stored("theme"); return t ? t === "dark" : !window.matchMedia("(prefers-color-scheme: light)").matches; }
   function themeButton() {
@@ -1322,9 +1426,9 @@
   function drawRadio() {
     var st = S.st, box = radioBox, out = [];
     if (Date.now() - radioAt > 8000) { radioAt = Date.now(); api("stats").then(function (j) { radioStats = j; if (radioBox === box) drawRadio(); }).catch(quiet); }
-    st.nets.forEach(function (n) {
-      var s = n.sig, q = s && quality(n.id, s.snr);
-      out.push(block("signal", NETS[n.id], null, s ? [meter("SNR", fix(s.snr, 0) + " dB", (s.snr + 20) / 35, { level: q.level, word: T("{0}, zapas {1} dB", q.word, fix(Math.max(0, q.margin), 0)), lo: "−20", hi: "+15", mark: ((SNR_MIN[n.sf] || -10) + 20) / 35 }),
+    receivers().forEach(function (n) {
+      var s = n.sig, q = s && quality(n.net, s.snr, n.sf);
+      out.push(block("signal", n.full, null, s ? [meter("SNR", fix(s.snr, 0) + " dB", (s.snr + 20) / 35, { level: q.level, word: T("{0}, zapas {1} dB", q.word, fix(Math.max(0, q.margin), 0)), lo: "−20", hi: "+15", mark: ((SNR_MIN[n.sf] || -10) + 20) / 35 }),
         meter("RSSI", fix(s.rssi, 0) + " dBm", (s.rssi + 130) / 100, { lo: T("−130 cicho"), hi: T("−30 tuż obok") }),
         h("p.note", T("Najmocniejszy pakiet z ostatnich 15 minut ({0}).", plural(s.n, "pakiet|pakiety|pakietów")) + " " + T("Ostatni: SNR {0} dB, RSSI {1} dBm, {2}.", fix(s.last_snr, 0), fix(s.last_rssi, 0), ago(now() - n.heard_s)))]
         : h("p.note", st.radio ? T("Przez ostatnie 15 minut nic nie było słychać.") : T("Radio nie odbiera"))));
@@ -1332,7 +1436,7 @@
     var part = st.air_ms / (st.air_limit || 1), own = st.tx ? [meter(T("Nasze nadawanie w tej godzinie"), fix(st.air_ms / 1000, 1) + " s", part, { level: airLevel(st), lo: "0", hi: Math.round(st.air_limit / 1000) + " s" }),
       h("p.note", T("W tym paśmie wolno nadawać najwyżej 10% czasu, czyli 360 s w godzinie. Urządzenie samo pilnuje limitu i z zapasem kończy na {0} s.", Math.round(st.air_limit / 1000)))] : h("p.note", T("W wybranym kraju nadawanie w tym paśmie nie jest dozwolone. Działa sam odbiór."));
     var H = radioStats && radioStats.hist, busy = H && [0, 1].map(function (k) {
-      var l = H.air.slice(-2), ms = l.reduce(function (a, x) { return a + x[k]; }, 0);
+      var l = H.air.slice(-2), ms = l.reduce(function (a, x) { return a + x[k] + (k ? 0 : x[3]); }, 0);
       return Math.min(100, ms / ((H.now + (l.length - 1) * H.step) * 10 || 1));
     });
     out.push(block("lora", "Airtime", null, own, busy && busy.map(function (v, k) { return meter(T("Zajętość eteru: {0}", k ? "MeshCore" : "Meshtastic"), fix(v, 1) + "%", v / 100, { level: v < 25 ? "ok" : v < 50 ? "warn" : "bad", word: v < 25 ? T("swobodnie") : v < 50 ? T("tłoczno") : T("przeciążony"), lo: "0%", hi: "100%" }); }),

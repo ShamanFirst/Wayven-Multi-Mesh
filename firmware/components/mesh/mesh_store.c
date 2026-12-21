@@ -361,18 +361,21 @@ static void on_record(void *ctx, uint32_t pos, uint8_t type, const void *data, s
     }
 }
 
-uint32_t mesh_store_chan_key(uint8_t hash, const char *name)
+uint32_t mesh_store_chan_key(uint8_t hash, const char *name, uint8_t flags)
 {
     uint32_t h = 2166136261u;
     for (const char *p = name; *p != '\0'; p++) {
         h = (h ^ (uint8_t)*p) * 16777619u;
+    }
+    if (flags & MESH_MSG_SECOND) {
+        h = (h ^ (0x100u | MESH_MSG_PRESET(flags))) * 16777619u;
     }
     return (h & 0xFFFFFF00u) | hash;
 }
 
 uint32_t mesh_store_conv(const mesh_msg_t *m)
 {
-    return m->direct ? m->peer : mesh_store_chan_key(m->chan, m->chan_name);
+    return m->direct ? m->peer : mesh_store_chan_key(m->chan, m->chan_name, m->flags);
 }
 
 uint32_t mesh_store_last_uid(mesh_net_t net)

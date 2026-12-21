@@ -1,10 +1,11 @@
 // ESP32-S3 side of lora_simd.h: vector code where the buffers are aligned to 16 bytes, plain C otherwise.
-// Both give the same numbers (tests/s3-bench compares them).
+// Both give the same numbers.
 #include "lora_simd.h"
 
 void s3_fft(int16_t *x, int n, const int16_t *w);
 void s3_fir8(const int16_t *x, int16_t *out, int blocks, const int16_t *h, int taps, int step_bytes, int centre);
 void s3_widen(const int8_t *in, int16_t *out, int blocks);
+void s3_narrow(const int16_t *in, int8_t *out, int blocks, const int16_t *half);
 void s3_decimate(const int16_t *x, int16_t *out, int n, const int16_t *h);
 uint32_t s3_dechirp(const int16_t *x, const int16_t *up, const int16_t *up2, int16_t *a, int16_t *b, int n);
 void s3_cmul(const int16_t *x, const int16_t *w, int16_t *out, int blocks);
@@ -13,10 +14,20 @@ void s3_cmul(const int16_t *x, const int16_t *w, int16_t *out, int blocks);
 
 void lk_widen(const int8_t *in, int16_t *out, int blocks)
 {
-    if (ALIGNED(in) && ALIGNED(out)) {
+    if (ALIGNED(out)) {
         s3_widen(in, out, blocks);
     } else {
         lk_widen_c(in, out, blocks);
+    }
+}
+
+void lk_narrow(const int16_t *in, int8_t *out, int blocks)
+{
+    if (ALIGNED(in) && ALIGNED(out)) {
+        static const int16_t half = 128;
+        s3_narrow(in, out, blocks, &half);
+    } else {
+        lk_narrow_c(in, out, blocks);
     }
 }
 

@@ -115,6 +115,14 @@ bool mesh_host_position(double *lat, double *lon)
     return has;
 }
 
+bool mesh_host_position_typed(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool typed = s_cfg.has_pos && !s_cfg.gps && s_cfg.pos_time == 0;
+    xSemaphoreGive(s_lock);
+    return typed;
+}
+
 int mesh_host_precision(void)
 {
     return s_cfg.share_bits != 0 ? s_cfg.share_bits : SHARE_BITS;

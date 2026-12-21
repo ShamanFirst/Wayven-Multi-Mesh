@@ -22,8 +22,9 @@ bool mesh_store_write(const char *key, const void *data, size_t len);
 
 // --- Messages ---
 
-// Conversation of a message: the peer, or for a channel its hash byte with a hash of its name.
-uint32_t mesh_store_chan_key(uint8_t hash, const char *name);
+// Conversation of a message: the peer, or for a channel its hash byte with a hash of its name, and of
+// the profile when the message is marked MESH_MSG_SECOND (flags as in the message).
+uint32_t mesh_store_chan_key(uint8_t hash, const char *name, uint8_t flags);
 uint32_t mesh_store_conv(const mesh_msg_t *m);
 
 // Newest message of a network, 0 none yet.

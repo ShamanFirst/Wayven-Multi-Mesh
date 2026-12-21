@@ -35,19 +35,38 @@ s3_fir8:
     bnez a4,.Lf_blk
     retw
 
-// void s3_widen(const int8_t *in, int16_t *out, int blocks)   in aligned to 16
+// void s3_widen(const int8_t *in, int16_t *out, int blocks)
     .align 4
     .global s3_widen
     .type s3_widen,@function
 s3_widen:
     entry a1,32
     loopnez a4,.Lw_end
-    ee.vld.128.ip q1,a2,16
+    ee.ld.128.usar.ip q1,a2,16
+    ee.vld.128.ip q2,a2,0
+    ee.src.q q1,q1,q2
     ee.zero.q q0
     ee.vzip.8 q0,q1
     ee.vst.128.ip q0,a3,16
     ee.vst.128.ip q1,a3,16
 .Lw_end:
+    retw
+
+// void s3_narrow(const int16_t *in, int8_t *out, int blocks, const int16_t *half)   in, out aligned to 16
+    .align 4
+    .global s3_narrow
+    .type s3_narrow,@function
+s3_narrow:
+    entry a1,32
+    ee.vldbc.16 q3,a5
+    loopnez a4,.Ln_end
+    ee.vld.128.ip q0,a2,16
+    ee.vld.128.ip q1,a2,16
+    ee.vadds.s16 q0,q0,q3
+    ee.vadds.s16 q1,q1,q3
+    ee.vunzip.8 q0,q1
+    ee.vst.128.ip q1,a3,16
+.Ln_end:
     retw
 
 // void s3_decimate(const int16_t *x, int16_t *out, int n, const int16_t *h)   h aligned to 16

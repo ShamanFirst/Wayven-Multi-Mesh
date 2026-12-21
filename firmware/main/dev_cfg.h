@@ -26,7 +26,7 @@ typedef struct {
     uint32_t pos_time;          // UTC of a position that came from a phone, 0: typed in
     bool gps;                   // the position comes from a phone
     uint8_t share_bits;         // how exactly it goes out, as Meshtastic counts: 32 exact, 0 as 16
-    uint16_t share_min;         // Meshtastic: sent by itself this often, 0 = never
+    uint16_t share_min;         // Meshtastic: sent by itself this often, up to 2880 (48 h), 0 = never
     char lang[3];               // of the page, "" = that of the country
 } dev_cfg_t;
 

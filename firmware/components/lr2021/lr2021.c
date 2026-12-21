@@ -1,4 +1,6 @@
 #include "lr2021.h"
+#include "lr2021_bus.h"
+#include "lr2021_ctl.h"
 
 #include <string.h>
 
@@ -21,14 +23,10 @@
 #define OP_WRITE_FIFO       0x0002
 #define OP_GET_STATUS       0x0100
 #define OP_GET_VERSION      0x0101
-#define OP_WRITE_REG32      0x0105
-#define OP_READ_REG32       0x0106
 #define OP_GET_ERRORS       0x0110
 #define OP_CLEAR_ERRORS     0x0111
 #define OP_SET_DIO_FUNC     0x0112
-#define OP_CLEAR_FIFO_IRQ   0x0114
 #define OP_SET_DIO_IRQ      0x0115
-#define OP_GET_CLEAR_IRQ    0x0117
 #define OP_GET_FIFO_IRQ     0x011B
 #define OP_GET_RX_LEVEL     0x011C
 #define OP_CLEAR_RX_FIFO    0x011E
@@ -36,10 +34,8 @@
 #define OP_CONFIG_XOSC      0x0131
 #define OP_SET_REG_MODE     0x0121
 #define OP_CALIBRATE        0x0122
-#define OP_CALIB_FE         0x0123
 #define OP_SET_SLEEP        0x0127
 #define OP_SET_STANDBY      0x0128
-#define OP_SET_RF_FREQ      0x0200
 #define OP_SET_RX_PATH      0x0201
 #define OP_SET_PA_CFG       0x0202
 #define OP_SET_TX_PARAMS    0x0203
@@ -54,7 +50,6 @@
 #define OP_LORA_PKT         0x0221
 #define OP_LORA_SYNC        0x0223
 #define OP_LORA_PKT_STATUS  0x022A
-#define OP_FSK_MOD          0x0240
 #define OP_RAW_ROUTE        0x0290
 
 #define IRQ_HEADER_ERR  (1u << 9)
@@ -124,8 +119,8 @@ static esp_err_t note(esp_err_t err)
 
 // One chip-select frame. Every frame goes by DMA, and the SPI driver copies a buffer it cannot
 // hand to the DMA as it is into a new block of internal DMA-capable RAM, the scarcest memory on
-// this board: with the map and internet radio open there was none at times, frames failed with
-// ESP_ERR_NO_MEM and the radio looked dead (2026-12-13). What goes out therefore comes from
+// this board: without any left, frames would fail with ESP_ERR_NO_MEM
+// and the radio would look dead. What goes out therefore comes from
 // s_dma_tx, which the DMA takes as it is. What comes back must fill whole cache lines, so a frame
 // that reads an answer still gets a small copy; when memory is short it is tried again briefly.
 // Nothing reaches the bus before the copy exists, so a retry repeats nothing.
@@ -219,20 +214,20 @@ static esp_err_t cmd_checked(uint16_t op, const uint8_t *args, size_t n)
     return ESP_OK;
 }
 
-static esp_err_t read_reg(uint32_t addr, uint32_t *v)
+// The same three for lr2021_ctl.c.
+esp_err_t lr_bus_send(uint16_t opcode, const uint8_t *args, size_t n)
 {
-    const uint8_t a[4] = {(uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr, 1};
-    uint8_t b[4];
-    ESP_RETURN_ON_ERROR(query(OP_READ_REG32, a, 4, b, 4), TAG, "reg");
-    *v = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
-    return ESP_OK;
+    return cmd(opcode, args, n);
 }
 
-static esp_err_t write_reg(uint32_t addr, uint32_t v)
+esp_err_t lr_bus_send_checked(uint16_t opcode, const uint8_t *args, size_t n)
 {
-    const uint8_t a[11] = {(uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr, 255, 255, 255, 255,
-                           (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
-    return cmd_checked(OP_WRITE_REG32, a, sizeof(a));
+    return cmd_checked(opcode, args, n);
+}
+
+esp_err_t lr_bus_query(uint16_t opcode, const uint8_t *args, size_t n, uint8_t *answer, size_t m)
+{
+    return query(opcode, args, n, answer, m);
 }
 
 static esp_err_t add_device(int spi_hz)
@@ -271,8 +266,8 @@ esp_err_t lr2021_bus_init(int spi_hz)
         return ESP_ERR_NO_MEM;
     }
     const gpio_config_t out = {.pin_bit_mask = 1ULL << LR_PIN_RST, .mode = GPIO_MODE_OUTPUT};
-    // No pull resistor on BUSY: the radio looks at this line when it leaves reset, and with the
-    // P4's pull-down on it most resets ended in a radio that did not answer (2026-12-13).
+    // No pull resistor on BUSY: the radio looks at this line when it leaves reset, and with a
+    // pull-down on it most resets end in a radio that does not answer.
     const gpio_config_t in = {.pin_bit_mask = 1ULL << LR_PIN_BUSY, .mode = GPIO_MODE_INPUT};
     const gpio_config_t irq = {.pin_bit_mask = 1ULL << LR_PIN_DIO11, .mode = GPIO_MODE_INPUT,
                                .pull_down_en = GPIO_PULLDOWN_ENABLE};
@@ -353,59 +348,6 @@ esp_err_t lr2021_setup(lr_info_t *info)
     ESP_RETURN_ON_ERROR(query(OP_GET_ERRORS, NULL, 0, err, 2), TAG, "errors");
     info->errors = (uint16_t)((err[0] << 8) | err[1]);
     return ESP_OK;
-}
-
-static esp_err_t set_frequency(uint32_t hz)
-{
-    const uint8_t f[4] = {(uint8_t)(hz >> 24), (uint8_t)(hz >> 16), (uint8_t)(hz >> 8), (uint8_t)hz};
-    return cmd_checked(OP_SET_RF_FREQ, f, 4);
-}
-
-// Front-end calibration around the frequency. Only in a normal packet type: in the raw one it
-// spoils the receiver (beala/lr2021-re).
-static esp_err_t calibrate_front_end(uint32_t hz)
-{
-    const uint16_t cell = (uint16_t)(hz / 4000000u);
-    const uint8_t a[6] = {(uint8_t)(cell >> 8), (uint8_t)cell};
-    return cmd_checked(OP_CALIB_FE, a, sizeof(a));
-}
-
-esp_err_t lr2021_iq_start(const lr_iq_cfg_t *cfg)
-{
-    const uint8_t rc = 0;
-    const uint8_t fsk = 2;
-    const uint8_t path[2] = {0, cfg->boost};                // sub-GHz input
-    // 10 kbit/s FSK with 5 kHz deviation: only its receive filter (input_code) matters here.
-    const uint8_t mod[9] = {0, 0, 0x27, 0x10, 0, cfg->input_code, 0, 0x13, 0x88};
-    const uint32_t r = cfg->rate_hz;
-    // Source 0 (8-bit I, Q) at an explicit rate into the receive FIFO.
-    const uint8_t route[11] = {cfg->input_code, (uint8_t)(r >> 24), (uint8_t)(r >> 16), (uint8_t)(r >> 8),
-                               (uint8_t)r, 0x08, 0, 0, 0, 0, 1};
-    const uint8_t clear[2] = {0x3F, 0x3F};
-    const uint8_t forever[3] = {0xFF, 0xFF, 0xFF};
-    ESP_RETURN_ON_ERROR(cmd_checked(OP_SET_STANDBY, &rc, 1), TAG, "standby");
-    ESP_RETURN_ON_ERROR(cmd_checked(OP_SET_PKT_TYPE, &fsk, 1), TAG, "type");
-    ESP_RETURN_ON_ERROR(calibrate_front_end(cfg->freq_hz), TAG, "fe");
-    ESP_RETURN_ON_ERROR(set_frequency(cfg->freq_hz), TAG, "freq");
-    ESP_RETURN_ON_ERROR(cmd_checked(OP_SET_RX_PATH, path, 2), TAG, "path");
-    ESP_RETURN_ON_ERROR(cmd_checked(OP_SET_GAIN, &cfg->gain_step, 1), TAG, "gain");
-    ESP_RETURN_ON_ERROR(cmd_checked(OP_FSK_MOD, mod, 9), TAG, "fsk");
-    ESP_RETURN_ON_ERROR(cmd_checked(OP_RAW_ROUTE, route, 11), TAG, "route");
-    // Receive FIFO of 1024 bytes instead of 256 (documented RAM area and size code).
-    ESP_RETURN_ON_ERROR(write_reg(0xF30028, 0x804400), TAG, "fifo base");
-    ESP_RETURN_ON_ERROR(write_reg(0xF30030, 0x3E8), TAG, "fifo size");
-    ESP_RETURN_ON_ERROR(cmd(OP_CLEAR_FIFO_IRQ, clear, 2), TAG, "irq");
-    ESP_RETURN_ON_ERROR(cmd(OP_SET_RX, forever, 3), TAG, "rx");
-    uint32_t base = 0;
-    uint32_t size = 0;
-    ESP_RETURN_ON_ERROR(read_reg(0xF30028, &base), TAG, "fifo base");
-    ESP_RETURN_ON_ERROR(read_reg(0xF30030, &size), TAG, "fifo size");
-    if ((base != 0x804400 && base != 0x4400) || size != 0x3E8) {
-        ESP_LOGW(TAG, "FIFO not extended: base %x size %x", (unsigned)base, (unsigned)size);
-        return ESP_ERR_INVALID_STATE;
-    }
-    ESP_RETURN_ON_ERROR(cmd(OP_CLEAR_RX_FIFO, NULL, 0), TAG, "fifo");
-    return cmd(OP_CLEAR_FIFO_IRQ, clear, 2);
 }
 
 int lr2021_fifo_level(void)
@@ -498,17 +440,6 @@ int lr2021_get_drive(void)
     return (int)cap;
 }
 
-esp_err_t lr2021_gain(uint8_t *step, int *rssi_half_db)
-{
-    uint32_t agc = 0;
-    uint32_t rssi = 0;
-    ESP_RETURN_ON_ERROR(read_reg(0xF30154, &agc), TAG, "agc");
-    ESP_RETURN_ON_ERROR(read_reg(0xF301A8, &rssi), TAG, "rssi");
-    *step = (agc >> 20) & 15;
-    *rssi_half_db = -(int)((rssi >> 18) & 0x1FF);
-    return ESP_OK;
-}
-
 esp_err_t lr2021_iq_stop(void)
 {
     const uint8_t rc = 0;
@@ -554,19 +485,16 @@ static esp_err_t lora_configure(const lr_lora_cfg_t *cfg, size_t len)
     const uint8_t pkt[4] = {(uint8_t)(cfg->preamble >> 8), (uint8_t)cfg->preamble, (uint8_t)len, 0x02};
     ESP_RETURN_ON_ERROR(cmd_checked(OP_SET_STANDBY, &rc, 1), TAG, "standby");
     ESP_RETURN_ON_ERROR(cmd_checked(OP_SET_PKT_TYPE, &lora, 1), TAG, "type");
-    ESP_RETURN_ON_ERROR(calibrate_front_end(cfg->freq_hz), TAG, "fe");
-    ESP_RETURN_ON_ERROR(set_frequency(cfg->freq_hz), TAG, "freq");
+    // The radio refuses this while somebody close by is on the air. It only makes receiving better: a
+    // packet goes out without it.
+    esp_err_t fe = ESP_FAIL;
+    for (int i = 0; i < 3 && fe != ESP_OK; i++) {
+        fe = lr_ctl_calibrate_front_end(cfg->freq_hz);
+    }
+    ESP_RETURN_ON_ERROR(lr_ctl_set_frequency(cfg->freq_hz), TAG, "freq");
     ESP_RETURN_ON_ERROR(cmd_checked(OP_LORA_MOD, mod, 2), TAG, "mod");
     ESP_RETURN_ON_ERROR(cmd_checked(OP_LORA_PKT, pkt, 4), TAG, "pkt");
     return cmd_checked(OP_LORA_SYNC, &cfg->sync_word, 1);
-}
-
-static esp_err_t irq_take(uint32_t *irq)
-{
-    uint8_t b[4];
-    ESP_RETURN_ON_ERROR(query(OP_GET_CLEAR_IRQ, NULL, 0, b, 4), TAG, "irq");
-    *irq = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
-    return ESP_OK;
 }
 
 static esp_err_t irq_on_dio11(uint32_t mask)
@@ -597,7 +525,7 @@ esp_err_t lr2021_lora_send(const lr_lora_cfg_t *cfg, const uint8_t *data, size_t
     memcpy(b + 2, data, len);
     ESP_RETURN_ON_ERROR(frame(b, NULL, len + 2), TAG, "payload");
     uint32_t irq = 0;
-    ESP_RETURN_ON_ERROR(irq_take(&irq), TAG, "irq");
+    ESP_RETURN_ON_ERROR(lr_ctl_take_interrupts(&irq), TAG, "irq");
     const uint32_t steps = (uint32_t)((uint64_t)timeout_ms * 32768 / 1000);
     const uint8_t t[3] = {(uint8_t)(steps >> 16), (uint8_t)(steps >> 8), (uint8_t)steps};
     ESP_RETURN_ON_ERROR(cmd(OP_SET_TX, t, 3), TAG, "tx");
@@ -607,7 +535,7 @@ esp_err_t lr2021_lora_send(const lr_lora_cfg_t *cfg, const uint8_t *data, size_t
         if (gpio_get_level(LR_PIN_DIO11) == 0) {
             continue;
         }
-        ESP_RETURN_ON_ERROR(irq_take(&irq), TAG, "irq");
+        ESP_RETURN_ON_ERROR(lr_ctl_take_interrupts(&irq), TAG, "irq");
         if (irq & IRQ_TX_DONE) {
             return ESP_OK;
         }
@@ -616,7 +544,7 @@ esp_err_t lr2021_lora_send(const lr_lora_cfg_t *cfg, const uint8_t *data, size_t
             return ESP_FAIL;
         }
     }
-    irq_take(&irq);
+    lr_ctl_take_interrupts(&irq);
     ESP_LOGW(TAG, "no TX done, irq %08x", (unsigned)irq);
     return (irq & IRQ_TX_DONE) ? ESP_OK : ESP_ERR_TIMEOUT;
 }
@@ -632,7 +560,7 @@ esp_err_t lr2021_lora_listen(const lr_lora_cfg_t *cfg)
     ESP_RETURN_ON_ERROR(cmd(OP_CLEAR_RX_FIFO, NULL, 0), TAG, "fifo");
     ESP_RETURN_ON_ERROR(irq_on_dio11(IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_HEADER_ERR | IRQ_LEN_ERR), TAG, "irq");
     uint32_t irq;
-    ESP_RETURN_ON_ERROR(irq_take(&irq), TAG, "irq");
+    ESP_RETURN_ON_ERROR(lr_ctl_take_interrupts(&irq), TAG, "irq");
     return cmd(OP_SET_RX, forever, 3);
 }
 
@@ -642,7 +570,7 @@ int lr2021_lora_poll(uint8_t *buf, size_t cap, size_t *len, float *snr_db, float
         return 0;
     }
     uint32_t irq = 0;
-    if (irq_take(&irq) != ESP_OK) {
+    if (lr_ctl_take_interrupts(&irq) != ESP_OK) {
         return ESP_FAIL;
     }
     if ((irq & IRQ_RX_DONE) == 0) {

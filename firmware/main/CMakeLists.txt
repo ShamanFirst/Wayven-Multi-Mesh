@@ -12,6 +12,6 @@ list(TRANSFORM made PREPEND ${CMAKE_CURRENT_LIST_DIR}/www/)
 list(TRANSFORM made APPEND .gz)
 add_custom_command(OUTPUT ${made}
     COMMAND ${py} ${CMAKE_CURRENT_LIST_DIR}/../../tools/gen_web.py
-    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../../docs/assets/wayven-logo-dark.svg ${web}/index.html ${web}/style.css ${web}/app.js ${web}/icons.json ${lang} ${CMAKE_CURRENT_LIST_DIR}/../../tools/gen_web.py VERBATIM)
+    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../../docs/assets/wayven-multi-mesh-logo-dark.svg ${web}/index.html ${web}/style.css ${web}/app.js ${web}/icons.json ${lang} ${CMAKE_CURRENT_LIST_DIR}/../../tools/gen_web.py VERBATIM)
 add_custom_target(multimesh_page DEPENDS ${made})
 add_dependencies(${COMPONENT_LIB} multimesh_page)

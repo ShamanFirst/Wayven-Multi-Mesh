@@ -31,6 +31,13 @@
 #define SEEN_MAX         192        // packets remembered, so a relayed copy is not taken as a new one
 #define SENT_MAX         12
 #define ACK_WAIT_US      (60 * 1000000LL)
+#define SEND_TRIES       3          // times a private message goes out while nobody acknowledges it
+#define ACKED_MAX        8
+#define MEET_US          (4 * 1000000LL)        // for a node to store the key it just got
+// Meshtastic's answers of a receiver that could not open a message.
+#define MT_ERR_NO_CHANNEL 6
+#define MT_ERR_PKI_FAILED 34
+#define MT_ERR_PKI_UNKNOWN_KEY 35
 #define QUIET_MAX_MS     15000      // longest wait for a free channel
 #define AIR_MAX          200
 #define AIR_WINDOW_US    (3600 * 1000000LL)
@@ -40,8 +47,15 @@
 #define CAL_MAX          16
 #define CAL_STEP_HZ      700.0f
 #define TEXT_MAX_MT      200
+// The module has a plain crystal, and the power amplifier warms it: its frequency drifts while a packet
+// is on the air. LongFast bears the least of it. Measured at 22 dBm, sent once: 21 of 25 texts of 110
+// bytes arrived, 9 of 15 of 130 to 150 bytes, and after a pause none of 190.
+#define TEXT_MAX_SF11    110
 #define MT_HW_PRIVATE    255
 #define MT_ROLE_MUTE     1          // a client that never relays
+#define SLOT(chan)       ((chan) / MESH_CHANS_MAX)      // Meshtastic: place of the profile, 0 or 1
+#define PLACE(chan)      ((chan) % MESH_CHANS_MAX)      // of the channel in the settings
+#define CFG_FIRST        offsetof(mesh_net_cfg_t, preset2)      // stored in the old record
 
 static const char *TAG = "mesh_svc";
 
@@ -105,11 +119,11 @@ static EXT_RAM_BSS_ATTR struct {
     uint8_t mc_public[32];
 } s_me;
 
-static uint32_t s_packets[MESH_NETS];
-static uint32_t s_dropped[MESH_NETS];       // good packets the full queue turned away
-static uint32_t s_bad[MESH_NETS];
+static uint32_t s_packets[MESH_RXS];
+static uint32_t s_dropped[MESH_RXS];       // good packets the full queue turned away
+static uint32_t s_bad[MESH_RXS];
 static uint32_t s_sent_count[MESH_NETS];
-static int64_t s_heard_us[MESH_NETS];
+static int64_t s_heard_us[MESH_RXS];
 
 // Shared secrets of the MeshCore nodes, made when first needed (10 ms each).
 static uint8_t (*s_secret)[32];
@@ -127,13 +141,15 @@ typedef struct {
     uint32_t time;
     uint32_t uid;               // JOB_TEXT
     uint32_t peer;              // JOB_ACK_*
-    uint32_t packet;
-    uint8_t chan;
+    uint32_t packet;            // JOB_TEXT: sent this many times before
+    uint8_t chan;               // JOB_PACKET: the receiver; JOB_ASK: the question
+    uint8_t sf;                 // JOB_PACKET
     bool pki;
-    bool local;                 // JOB_ANNOUNCE: only to the nodes that hear us, not passed on (tests)
+    bool local;                 // JOB_ANNOUNCE, JOB_ACK_MT: only to the nodes that hear us, not passed on
+    bool fresh;                 // JOB_TEXT: as a new packet
 } job_t;
 
-// Long enough for a minute of packets while the task waits for the card or the CM5 (at most 5 s
+// Long enough for a minute of packets while the task waits for the storage (at most 5 s
 // a request) or sends a slow message: 40 x 328 bytes in PSRAM.
 #define QUEUE_LEN 40
 static QueueHandle_t s_queue;
@@ -151,9 +167,18 @@ typedef struct {
     uint8_t hash[8];            // MeshCore: the packet, to notice relayed copies
     uint32_t ack;               // MeshCore: acknowledgement expected
     int64_t until;              // 0 = none expected any more
+    int64_t again;              // sent once more at this time, 0 = not any more
+    uint8_t tries;
+    bool met;                   // we introduced ourselves to the receiver, who did not know our key
+    bool fresh;                 // goes out as a new packet next time
 } sent_t;
 static EXT_RAM_BSS_ATTR sent_t s_sent[SENT_MAX];
 static unsigned s_sent_next;
+
+// Packets acknowledged last (Meshtastic): a sender that missed the answer repeats its packet and gets
+// the answer again.
+static EXT_RAM_BSS_ATTR job_t s_acked[ACKED_MAX];
+static unsigned s_acked_next;
 
 static EXT_RAM_BSS_ATTR uint64_t s_seen[SEEN_MAX];
 static unsigned s_seen_next;
@@ -183,11 +208,11 @@ typedef struct {
     int64_t us;
 } sender_t;
 static EXT_RAM_BSS_ATTR struct {
-    sender_t senders[MESH_NETS][SENDERS_MAX];
-    uint32_t readable[MESH_NETS];
-    uint32_t no_key[MESH_NETS];
-    float cfo[MESH_NETS][CFO_KEEP];
-    uint32_t cfo_n[MESH_NETS];
+    sender_t senders[MESH_RXS][SENDERS_MAX];
+    uint32_t readable[MESH_RXS];
+    uint32_t no_key[MESH_RXS];
+    float cfo[MESH_RXS][CFO_KEEP];
+    uint32_t cfo_n[MESH_RXS];
 } s_rx;
 
 static void lock(void)
@@ -219,9 +244,9 @@ static bool seen_before(uint64_t key)
 
 // --- Messages ---
 
-static void sender_heard(mesh_net_t net, uint32_t id)
+static void sender_heard(mesh_rx_t rx, uint32_t id)
 {
-    sender_t *t = s_rx.senders[net];
+    sender_t *t = s_rx.senders[rx];
     int slot = 0;
     for (int i = 0; i < SENDERS_MAX; i++) {
         if (t[i].us != 0 && t[i].id == id) {
@@ -394,25 +419,54 @@ int mesh_svc_preset_count(void)
     return PRESETS;
 }
 
+int mesh_svc_slot_preset(int slot)
+{
+    const mesh_net_cfg_t *c = &s->cfg[MESH_MT];
+    return slot == 0 ? (c->preset < PRESETS ? c->preset : 1) : slot == 1 ? c->preset2 - 1 : -1;
+}
+
+// Second profile when the node was heard with it last and it is still received, otherwise the first.
+int mesh_svc_node_slot(const mesh_node_t *n)
+{
+    return n->preset != 0 && n->preset == s->cfg[MESH_MT].preset2 ? 1 : 0;
+}
+
+static bool chan_ok(mesh_net_t net, int chan)
+{
+    return chan >= 0 && PLACE(chan) < s->cfg[net].nchan && (SLOT(chan) == 0 || (net == MESH_MT && mesh_svc_slot_preset(SLOT(chan)) >= 0));
+}
+
+static mesh_rx_t rx_of(mesh_net_t net, int chan)
+{
+    return net == MESH_MC ? MESH_RX_MC : SLOT(chan) == 1 ? MESH_RX_MT2 : MESH_RX_MT;
+}
+
 const char *mesh_svc_chan_name(mesh_net_t net, int chan)
 {
-    const mesh_net_cfg_t *c = &s->cfg[net];
-    if (chan < 0 || chan >= c->nchan) {
+    if (!chan_ok(net, chan)) {
         return "";
     }
-    if (c->chan[chan].name[0] != '\0') {
-        return c->chan[chan].name;
+    const char *name = s->cfg[net].chan[PLACE(chan)].name;
+    return name[0] != '\0' ? name : net == MESH_MT ? mesh_svc_preset(mesh_svc_slot_preset(SLOT(chan)), NULL) : "Public";
+}
+
+// What a message of this channel carries in its flags: the profile, and whether its conversation is
+// one of its own. Channels without a name have the profile's, which keeps them apart already.
+static uint8_t chan_flags(mesh_net_t net, int chan)
+{
+    if (net != MESH_MT || mesh_svc_slot_preset(SLOT(chan)) < 0) {
+        return 0;
     }
-    return net == MESH_MT ? mesh_svc_preset(c->preset, NULL) : "Public";
+    const bool named = chan_ok(net, chan) && s->cfg[net].chan[PLACE(chan)].name[0] != '\0';
+    return (uint8_t)(MESH_MSG_PRESET_BITS(mesh_svc_slot_preset(SLOT(chan))) | (SLOT(chan) == 1 && named ? MESH_MSG_SECOND : 0));
 }
 
 uint8_t mesh_svc_chan_hash(mesh_net_t net, int chan)
 {
-    const mesh_net_cfg_t *c = &s->cfg[net];
-    if (chan < 0 || chan >= c->nchan) {
+    if (!chan_ok(net, chan)) {
         return 0;
     }
-    const mesh_chan_t *ch = &c->chan[chan];
+    const mesh_chan_t *ch = &s->cfg[net].chan[PLACE(chan)];
     if (net == MESH_MC) {
         return mc_group_hash(ch->key, ch->key_len);
     }
@@ -421,10 +475,43 @@ uint8_t mesh_svc_chan_hash(mesh_net_t net, int chan)
     return mt_channel_hash(mesh_svc_chan_name(net, chan), key, n);
 }
 
+int mesh_svc_msg_chan(mesh_net_t net, const mesh_msg_t *m)
+{
+    int found = -1;
+    int best = 0;
+    for (int chan = 0; chan < 2 * MESH_CHANS_MAX && !m->direct; chan++) {
+        if (!chan_ok(net, chan) || mesh_svc_chan_hash(net, chan) != m->chan) {
+            continue;
+        }
+        const uint8_t f = chan_flags(net, chan);
+        if ((f & MESH_MSG_SECOND) != (m->flags & MESH_MSG_SECOND) || ((f & MESH_MSG_SECOND) && MESH_MSG_PRESET(f) != MESH_MSG_PRESET(m->flags))) {
+            continue;
+        }
+        // Two names may give the same hash: the right name counts most, then the profile.
+        const int fit = 1 + 2 * (strcmp(mesh_svc_chan_name(net, chan), m->chan_name) == 0) + (MESH_MSG_PRESET(f) == MESH_MSG_PRESET(m->flags));
+        if (fit > best) {
+            best = fit;
+            found = chan;
+        }
+    }
+    return found;
+}
+
+// The message arrived, or is given up: it does not go out again.
+static void sent_settled(mesh_net_t net, uint32_t uid)
+{
+    for (int i = 0; i < SENT_MAX; i++) {
+        if (s_sent[i].net == net && s_sent[i].uid == uid) {
+            s_sent[i].until = 0;
+            s_sent[i].again = 0;
+        }
+    }
+}
+
 // --- Receiving: both networks ---
 
 // A reaction (flags MESH_MSG_REACTION) is kept like a message but is not new mail: no unread mark,
-// no note on screen.
+// no note on screen. chan also tells the profile, for private messages too.
 static mesh_msg_t *add_received(mesh_net_t net, const job_t *j, bool direct, uint32_t peer, const char *who, int chan,
                                 const uint8_t *text, size_t len, int hops, uint32_t reply, uint8_t flags)
 {
@@ -434,7 +521,7 @@ static mesh_msg_t *add_received(mesh_net_t net, const job_t *j, bool direct, uin
     m->peer = peer;
     m->direct = direct;
     m->reply = reply;
-    m->flags = flags;
+    m->flags = flags | (direct ? chan_flags(net, chan) & (uint8_t)~MESH_MSG_SECOND : chan_flags(net, chan));
     m->unread = !reaction;
     m->status = MESH_ST_RECEIVED;
     m->rssi = (int16_t)j->rssi;
@@ -451,7 +538,8 @@ static mesh_msg_t *add_received(mesh_net_t net, const job_t *j, bool direct, uin
     m->text[mesh_text_cut(m->text, len)] = '\0';
     msg_changed(net, m);
     const mesh_node_t *from = direct ? node_find(net, peer) : NULL;
-    const bool mute = direct ? from != NULL && (from->user & MESH_USER_MUTE) : (s->cfg[net].mute >> chan) & 1;
+    const bool mute = direct ? from != NULL && (from->user & MESH_USER_MUTE)
+                             : ((SLOT(chan) == 1 ? s->cfg[net].mute2 : s->cfg[net].mute) >> PLACE(chan)) & 1;
     if (!reaction && !mute) {
         news(net, m);
     }
@@ -507,7 +595,7 @@ static void packet_note(mesh_pk_state_t state, int port)
 
 static void mt_data(const job_t *j, const mt_header_t *h, const mt_data_t *d, int chan, bool pki)
 {
-    s_rx.readable[MESH_MT]++;
+    s_rx.readable[rx_of(MESH_MT, chan)]++;
     packet_note(MESH_PK_OPEN, (int)d->port);
     const int hops = h->hop_start >= h->hop_limit && h->hop_start > 0 ? h->hop_start - h->hop_limit : 255;
     const bool to_us = h->to == s_me.mt_node;
@@ -564,6 +652,7 @@ static void mt_data(const job_t *j, const mt_header_t *h, const mt_data_t *d, in
     }
     if (n != NULL) {
         n->relay = h->relay;
+        n->preset = MESH_MSG_PRESET(chan_flags(MESH_MT, chan));
         n->flags = (uint8_t)((n->flags & ~MESH_NODE_MQTT) | (h->via_mqtt ? MESH_NODE_MQTT : 0));
         node_heard(n, j, hops == 255 ? -1 : hops);
     }
@@ -572,8 +661,17 @@ static void mt_data(const job_t *j, const mt_header_t *h, const mt_data_t *d, in
         const int err = mt_parse_routing(d->payload, d->len);
         for (int i = 0; i < SENT_MAX && err >= 0; i++) {
             if (s_sent[i].net == MESH_MT && s_sent[i].uid != 0 && s_sent[i].ack == d->request_id) {
+                const bool stranger = err == MT_ERR_PKI_UNKNOWN_KEY || err == MT_ERR_PKI_FAILED || err == MT_ERR_NO_CHANNEL;
+                if (stranger && !s_sent[i].met && s_sent[i].until != 0) {
+                    // He does not know our key: he gets our name and key, then the message once more.
+                    const job_t a = {.kind = JOB_ANNOUNCE, .net = MESH_MT, .peer = h->from, .chan = (uint8_t)chan};
+                    s_sent[i].met = queue_job(&a);
+                    s_sent[i].fresh = s_sent[i].met;
+                    s_sent[i].again = s_sent[i].met ? esp_timer_get_time() + MEET_US : 0;
+                    break;
+                }
                 set_status(MESH_MT, s_sent[i].uid, err == 0 ? MESH_ST_DELIVERED : MESH_ST_NO_ACK);
-                s_sent[i].until = 0;
+                sent_settled(MESH_MT, s_sent[i].uid);
             }
         }
     }
@@ -595,16 +693,31 @@ static void mt_data(const job_t *j, const mt_header_t *h, const mt_data_t *d, in
             a.p.len = (uint8_t)d->len;
             a.p.snr_db = j->p.snr_db;
         }
-        double lat;
-        double lon;
-        if (d->port == MT_PORT_TRACE || d->port == MT_PORT_NODEINFO || (d->port == MT_PORT_POSITION && mesh_host_position(&lat, &lon))) {
+        if (d->port == MT_PORT_TRACE || d->port == MT_PORT_NODEINFO || (d->port == MT_PORT_POSITION && mesh_host_position_typed())) {
             queue_job(&a);
         }
     }
-    if (to_us && h->want_ack && d->port != MT_PORT_ROUTING && s->cfg[MESH_MT].ack) {
-        const job_t a = {.kind = JOB_ACK_MT, .net = MESH_MT, .peer = h->from, .packet = h->id, .chan = (uint8_t)chan, .pki = pki};
-        if (!queue_job(&a)) {
+    // The answer to one of our packets may ask for an acknowledgement too. Its sender, when he is in
+    // reach, only has to know that we heard it: nobody passes that on.
+    const bool answer = d->port == MT_PORT_ROUTING || d->request_id != 0;
+    const bool near = h->hop_start == h->hop_limit;
+    if (to_us && h->want_ack && s->cfg[MESH_MT].ack && (!answer || near)) {
+        job_t *a = &s_acked[s_acked_next++ % ACKED_MAX];
+        *a = (job_t){.kind = JOB_ACK_MT, .net = MESH_MT, .peer = h->from, .packet = h->id, .chan = (uint8_t)chan, .pki = pki, .local = answer};
+        if (!queue_job(a)) {
             ESP_LOGW(TAG, "queue full: no ack for %08x", (unsigned)h->from);
+        }
+    }
+}
+
+// A packet heard before. From its sender itself (no hop used up), and for us, it means that our
+// acknowledgement did not arrive.
+static void mt_repeated(const mt_header_t *h)
+{
+    for (int i = 0; i < ACKED_MAX && h->to == s_me.mt_node && h->want_ack && h->hop_limit == h->hop_start && s->cfg[MESH_MT].ack; i++) {
+        if (s_acked[i].peer == h->from && s_acked[i].packet == h->id && h->id != 0) {
+            queue_job(&s_acked[i]);
+            return;
         }
     }
 }
@@ -633,9 +746,16 @@ static void mt_packet(const job_t *j)
     }
     if (seen_before(((uint64_t)h.from << 32) | h.id)) {
         packet_note(MESH_PK_AGAIN, -1);
+        mt_repeated(&h);
         return;
     }
-    sender_heard(MESH_MT, h.from);
+    // The channels of the profile it came with; that one may have been switched off meanwhile.
+    const int first = j->sf == s_presets[mesh_svc_slot_preset(0)].sf ? 0 : MESH_CHANS_MAX;
+    if (first != 0 && (mesh_svc_slot_preset(1) < 0 || j->sf != s_presets[mesh_svc_slot_preset(1)].sf)) {
+        return;
+    }
+    const mesh_rx_t rx = rx_of(MESH_MT, first);
+    sender_heard(rx, h.from);
     static EXT_RAM_BSS_ATTR uint8_t body[256];
     mt_data_t d;
     if (h.channel == 0 && h.to == s_me.mt_node) {
@@ -644,14 +764,14 @@ static void mt_packet(const job_t *j)
         if (mesh_svc_node(MESH_MT, h.from, &n) && (n.flags & MESH_NODE_KEY) && h.body_len > MT_PKI_OVERHEAD &&
             mt_shared_key(shared, s_me.mt_secret, n.key) && mt_pki_open(shared, h.from, h.id, h.body, h.body_len, body) &&
             mt_parse_data(body, h.body_len - MT_PKI_OVERHEAD, &d)) {
-            mt_data(j, &h, &d, 0, true);
+            mt_data(j, &h, &d, first, true);
             return;
         }
         ESP_LOGI(TAG, "private message that cannot be read");
     }
     const int count = s->cfg[MESH_MT].nchan;
-    for (int i = 0; i < count; i++) {
-        const mesh_chan_t *c = &s->cfg[MESH_MT].chan[i];
+    for (int i = first; i < first + count; i++) {
+        const mesh_chan_t *c = &s->cfg[MESH_MT].chan[PLACE(i)];
         uint8_t key[32];
         const size_t n = mt_expand_key(c->key, c->key_len, key);
         if (mesh_svc_chan_hash(MESH_MT, i) != h.channel) {
@@ -665,7 +785,7 @@ static void mt_packet(const job_t *j)
     }
     // Private messages between two other nodes are not ours to read.
     if (h.channel != 0 || h.to == s_me.mt_node) {
-        s_rx.no_key[MESH_MT]++;
+        s_rx.no_key[rx]++;
         packet_note(MESH_PK_NO_KEY, -1);
     } else {
         packet_note(MESH_PK_OTHER, -1);
@@ -694,9 +814,9 @@ static const uint8_t *mc_secret(int i, const mesh_node_t *n)
 static void mc_got_ack(uint32_t code)
 {
     for (int i = 0; i < SENT_MAX; i++) {
-        if (s_sent[i].net == MESH_MC && s_sent[i].uid != 0 && s_sent[i].until != 0 && s_sent[i].ack == code) {
+        if (s_sent[i].net == MESH_MC && s_sent[i].uid != 0 && s_sent[i].ack != 0 && s_sent[i].ack == code) {
             set_status(MESH_MC, s_sent[i].uid, MESH_ST_DELIVERED);
-            s_sent[i].until = 0;
+            sent_settled(MESH_MC, s_sent[i].uid);
         }
     }
 }
@@ -1041,7 +1161,7 @@ static bool air_store(void)
 static air_t *s_air_restored;
 static int64_t s_air_restored_end_us;
 static uint32_t s_air_restored_utc;         // when it was written, 0 unknown
-static air_rec_t s_air_loaded;              // as read at the start, for the console
+static air_rec_t s_air_loaded;              // as read at the start
 
 static void air_restore(void)
 {
@@ -1071,7 +1191,7 @@ static void air_restore(void)
     }
 }
 
-// The clock is usually set a little after the start (CM5, GPS, NTP): from then on the use from
+// The clock is usually set a little after the start (page, NTP): from then on the use from
 // before the restart ends when it really does, instead of an hour after every start.
 static void air_age_restored(void)
 {
@@ -1094,7 +1214,7 @@ static void air_age_restored(void)
     s_air_restored = NULL;
 }
 
-// Test of reception: no sending of any kind until the next start (console "mesh tx 0").
+// Test of reception: no sending of any kind until the next start.
 static bool s_tx_blocked;
 
 // --- Sending ---
@@ -1124,7 +1244,7 @@ static mesh_hist_t *hist_now(void)
 }
 
 // Puts a packet on the list and returns it there; only the service task writes the list.
-static mesh_pk_t *packet_keep(mesh_net_t net, bool tx, const uint8_t *data, size_t len, const lora_packet_t *p, float rssi,
+static mesh_pk_t *packet_keep(mesh_net_t net, uint8_t sf, bool tx, const uint8_t *data, size_t len, const lora_packet_t *p, float rssi,
                               uint32_t air_ms, uint8_t cr)
 {
     mesh_pk_t *k = &s_pk[(s_pk_seq + 1) % MESH_PK_KEEP];
@@ -1135,6 +1255,7 @@ static mesh_pk_t *packet_keep(mesh_net_t net, bool tx, const uint8_t *data, size
     k->up_ms = (uint32_t)(esp_timer_get_time() / 1000);
     k->air_ms = air_ms;
     k->net = (uint8_t)net;
+    k->sf = sf;
     k->tx = tx;
     k->cr = cr;
     k->port = -1;
@@ -1152,10 +1273,14 @@ static mesh_pk_t *packet_keep(mesh_net_t net, bool tx, const uint8_t *data, size
     return k;
 }
 
-static mesh_tx_t transmit(mesh_net_t net, const uint8_t *data, size_t len)
+// chan tells Meshtastic's profile.
+static mesh_tx_t transmit(mesh_net_t net, int chan, const uint8_t *data, size_t len)
 {
     lr_lora_cfg_t cfg;
-    mesh_modem_get(net, &cfg);
+    mesh_modem_get(rx_of(net, chan), &cfg);
+    if (cfg.sf == 0) {
+        return MESH_TX_ERROR;           // the second profile was switched off meanwhile
+    }
     cfg.power_dbm = s->cfg[net].power_dbm;
     const uint32_t ms = lora_airtime_us(cfg.sf, cfg.bw_hz, cfg.cr, cfg.preamble, len) / 1000 + 1;
     if (s_tx_blocked) {
@@ -1191,7 +1316,7 @@ static mesh_tx_t transmit(mesh_net_t net, const uint8_t *data, size_t len)
     const esp_err_t err = mesh_radio_send(&cfg, data, len, ms + 500);
     booked->end_us = esp_timer_get_time();
     if (err == ESP_OK) {
-        packet_keep(net, true, data, len, NULL, 0, ms, cfg.cr);
+        packet_keep(net, cfg.sf, true, data, len, NULL, 0, ms, cfg.cr);
         hist_now()->tx_ms += ms;
     }
     if (err != ESP_OK) {
@@ -1238,7 +1363,7 @@ static size_t mt_frame(uint32_t id, const mt_data_t *d, int chan, const mesh_nod
         mt_build_header(&h, out);
         return MT_HEADER + len + MT_PKI_OVERHEAD;
     }
-    const mesh_chan_t *c = &s->cfg[MESH_MT].chan[chan];
+    const mesh_chan_t *c = &s->cfg[MESH_MT].chan[PLACE(chan)];
     uint8_t key[32];
     const size_t n = mt_expand_key(c->key, c->key_len, key);
     h.channel = mesh_svc_chan_hash(MESH_MT, chan);
@@ -1257,17 +1382,6 @@ static uint32_t packet_id(void)
     return id;
 }
 
-static int chan_by_hash(mesh_net_t net, uint8_t hash, const char *name)
-{
-    int found = -1;
-    for (int i = 0; i < s->cfg[net].nchan; i++) {
-        if (mesh_svc_chan_hash(net, i) == hash && (found < 0 || strcmp(mesh_svc_chan_name(net, i), name) == 0)) {
-            found = i;
-        }
-    }
-    return found;
-}
-
 static size_t mc_frame(uint8_t type, const uint8_t *payload, size_t len, const mesh_node_t *node, uint8_t *out)
 {
     if (s_local) {
@@ -1283,7 +1397,16 @@ static size_t mc_frame(uint8_t type, const uint8_t *payload, size_t len, const m
     return mc_build(MC_ROUTE_FLOOD, type, 0, 0, NULL, payload, len, out);
 }
 
-static mesh_tx_t send_text(mesh_net_t net, uint32_t uid)
+// How long to wait for an acknowledgement before sending once more: a few times as long as the message
+// is on the air, since it and the answer may take several hops, and never at the same moment as others.
+static int64_t retry_us(mesh_rx_t rx, size_t text_len)
+{
+    return 6000000LL + 10000LL * mesh_svc_air_ms(rx, text_len) + esp_random() % 2000000;
+}
+
+// tries: how often it went out before without an acknowledgement. fresh: as a new packet, for a receiver
+// who could not open the first one and would ignore it now.
+static mesh_tx_t send_text(mesh_net_t net, uint32_t uid, int tries, bool fresh)
 {
     lock();
     const mesh_msg_t *live = msg_find(net, uid);
@@ -1311,12 +1434,13 @@ static mesh_tx_t send_text(mesh_net_t net, uint32_t uid)
             return MESH_TX_NO_KEY;
         }
     }
-    const int chan = m.direct ? 0 : chan_by_hash(net, m.chan, m.chan_name);
+    const int chan = !m.direct ? mesh_svc_msg_chan(net, &m) : net == MESH_MT ? mesh_svc_node_slot(&node) * MESH_CHANS_MAX : 0;
     if (chan < 0) {
         return MESH_TX_ERROR;
     }
     if (net == MESH_MT) {
-        ack = packet_id();
+        // The same packet once more: who has it already only acknowledges it again.
+        ack = tries > 0 && m.packet != 0 && !fresh ? m.packet : packet_id();
         const mt_data_t d = {.port = MT_PORT_TEXT, .payload = (const uint8_t *)m.text, .len = strlen(m.text),
                              .reply_id = m.reply, .emoji = (m.flags & MESH_MSG_REACTION) ? 1 : 0};
         len = mt_frame(ack, &d, chan, m.direct ? &node : NULL, m.direct, out);
@@ -1329,7 +1453,7 @@ static mesh_tx_t send_text(mesh_net_t net, uint32_t uid)
         if (m.direct && m.mc_time != 0) {
             // The same message once more: its own time, so that the receiver does not show it twice.
             stamp = m.mc_time;
-            attempt = (uint8_t)(1 + (esp_random() % 3));
+            attempt = (uint8_t)(tries > 0 ? tries : 3);     // 3: sent again by hand
         }
         uint8_t plain[5 + MC_MAX_TEXT + 40] = {(uint8_t)stamp, (uint8_t)(stamp >> 8), (uint8_t)(stamp >> 16),
                                                (uint8_t)(stamp >> 24), attempt};
@@ -1362,6 +1486,9 @@ static mesh_tx_t send_text(mesh_net_t net, uint32_t uid)
     if (len == 0) {
         return MESH_TX_TOO_LONG;
     }
+    if (tries > 0) {
+        sent_settled(net, uid);         // its acknowledgement still counts, the waiting starts anew
+    }
     sent_t *t = remember(net, uid, ack, m.direct);
     if (net == MESH_MC) {
         mc_packet_t p;
@@ -1369,21 +1496,30 @@ static mesh_tx_t send_text(mesh_net_t net, uint32_t uid)
             mc_packet_hash(&p, t->hash);
         }
     }
-    const mesh_tx_t err = transmit(net, out, len);
+    const mesh_tx_t err = transmit(net, chan, out, len);
     if (err != MESH_TX_OK) {
-        t->uid = 0;
+        if (tries == 0) {
+            t->uid = 0;
+        }
         return err;
     }
     if (m.direct) {
-        t->until = esp_timer_get_time() + ACK_WAIT_US;
+        const int64_t now = esp_timer_get_time();
+        t->until = now + ACK_WAIT_US;
+        t->tries = (uint8_t)(tries + 1);
+        t->met = fresh;
+        t->again = t->tries < SEND_TRIES ? now + retry_us(rx_of(net, chan), strlen(m.text)) : 0;
     }
     lock();
-    mesh_msg_t *done = msg_find(net, uid);
+    mesh_msg_t *done = tries == 0 || fresh ? msg_find(net, uid) : NULL;
     if (done != NULL) {
         done->packet = ack;
         done->mc_time = stamp;
         done->time = now_utc();
         done->status = MESH_ST_SENT;
+        if (m.direct) {
+            done->flags = (uint8_t)((done->flags & MESH_MSG_REACTION) | chan_flags(net, chan)) & (uint8_t)~MESH_MSG_SECOND;
+        }
         msg_changed(net, done);
     }
     unlock();
@@ -1441,7 +1577,12 @@ static mesh_tx_t send_ask(const job_t *j)
     uint8_t body[160];
     mt_data_t d = {.payload = body, .want_response = j->kind == JOB_ASK, .request_id = j->kind == JOB_ASK ? 0 : j->packet};
     const uint32_t id = packet_id();
-    int chan = 0;
+    // An answer goes the way the question came, a question with the profile the node uses.
+    int chan = SLOT(j->chan) * MESH_CHANS_MAX;
+    if (j->kind == JOB_ASK) {
+        mesh_node_t to;
+        chan = mesh_svc_node(MESH_MT, j->peer, &to) ? mesh_svc_node_slot(&to) * MESH_CHANS_MAX : 0;
+    }
     if (j->kind == JOB_TRACE_BACK) {
         mt_route_t r;
         if (!mt_parse_route(j->p.data, j->p.len, &r)) {
@@ -1475,14 +1616,14 @@ static mesh_tx_t send_ask(const job_t *j)
         unlock();
     }
     uint8_t out[256];
-    const size_t len = mt_frame(id, &d, chan < s->cfg[MESH_MT].nchan ? chan : 0, NULL, false, out);
+    const size_t len = mt_frame(id, &d, chan_ok(MESH_MT, chan) ? chan : 0, NULL, false, out);
     if (len == 0) {
         return MESH_TX_ERROR;
     }
     if (j->peer != 0) {
         readdress(out, j->peer, j->kind == JOB_ASK);
     }
-    const mesh_tx_t err = transmit(MESH_MT, out, len);
+    const mesh_tx_t err = transmit(MESH_MT, chan, out, len);
     if (j->kind == JOB_ASK && j->chan == MESH_ASK_TRACE) {
         lock();
         s_trace.waiting = err == MESH_TX_OK;
@@ -1494,7 +1635,7 @@ static mesh_tx_t send_ask(const job_t *j)
 }
 
 // to: one node that asked (its packet in `request`), 0 everybody.
-static mesh_tx_t send_announce(mesh_net_t net, bool local, uint32_t to, uint32_t request)
+static mesh_tx_t send_announce(mesh_net_t net, int chan, bool local, uint32_t to, uint32_t request)
 {
     uint8_t out[256];
     size_t len;
@@ -1503,7 +1644,7 @@ static mesh_tx_t send_announce(mesh_net_t net, bool local, uint32_t to, uint32_t
         uint8_t user[128];
         const size_t n = our_user(user, sizeof(user));
         const mt_data_t d = {.port = MT_PORT_NODEINFO, .payload = user, .len = n, .request_id = request};
-        len = n > 0 ? mt_frame(packet_id(), &d, 0, NULL, false, out) : 0;
+        len = n > 0 ? mt_frame(packet_id(), &d, chan, NULL, false, out) : 0;
         if (to != 0) {
             readdress(out, to, false);
         }
@@ -1531,7 +1672,7 @@ static mesh_tx_t send_announce(mesh_net_t net, bool local, uint32_t to, uint32_t
     if (to == 0 && !local) {
         s_announced_us[net] = esp_timer_get_time();
     }
-    return transmit(net, out, len);
+    return transmit(net, chan, out, len);
 }
 
 static void send_ack_mt(const job_t *j)
@@ -1541,8 +1682,9 @@ static void send_ack_mt(const job_t *j)
     mesh_node_t node;
     uint8_t out[256];
     size_t len = 0;
+    s_local = j->local;
     if (j->pki) {
-        len = mesh_svc_node(MESH_MT, j->peer, &node) ? mt_frame(packet_id(), &d, 0, &node, false, out) : 0;
+        len = mesh_svc_node(MESH_MT, j->peer, &node) ? mt_frame(packet_id(), &d, j->chan, &node, false, out) : 0;
     } else {
         // Came with the key of a channel: the answer goes the same way, addressed to the sender.
         len = mt_frame(packet_id(), &d, j->chan, NULL, false, out);
@@ -1550,8 +1692,9 @@ static void send_ack_mt(const job_t *j)
             out[i] = (uint8_t)(j->peer >> (8 * i));
         }
     }
+    s_local = false;
     if (len > 0) {
-        transmit(MESH_MT, out, len);
+        transmit(MESH_MT, j->chan, out, len);
     }
 }
 
@@ -1562,7 +1705,7 @@ static void send_ack_mc(const job_t *j)
     const bool known = mesh_svc_node(MESH_MC, j->peer, &node);
     const size_t len = mc_frame(j->chan, j->p.data, j->p.len, known && j->chan == MC_TYPE_ACK ? &node : NULL, out);
     if (len > 0) {
-        transmit(MESH_MC, out, len);
+        transmit(MESH_MC, 0, out, len);
     }
 }
 
@@ -1610,7 +1753,9 @@ static bool store_settings(void)
             s_dirty_cfg[net] = false;
             copy = s->cfg[net];
             unlock();
-            if (!mesh_store_write(net == MESH_MT ? "cfgt" : "cfgc", &copy, sizeof(copy))) {
+            const uint8_t second[2] = {copy.preset2, copy.mute2};
+            if (!mesh_store_write(net == MESH_MT ? "cfgt" : "cfgc", &copy, CFG_FIRST) ||
+                (net == MESH_MT && !mesh_store_write("cfgt2", second, sizeof(second)))) {
                 s_dirty_cfg[net] = true;
                 s_store_failed++;
                 s_store_retry_us = esp_timer_get_time() + STORE_RETRY_US;
@@ -1625,7 +1770,7 @@ static node_saved_t node_print(const mesh_node_t *n)
 {
     node_saved_t p = {0};
     const uint8_t flags = n->flags & (uint8_t)~(MESH_NODE_MQTT | MESH_NODE_POS);
-    const uint8_t more[4] = {flags, n->type, n->user, n->path_len};
+    const uint8_t more[5] = {flags, n->type, n->user, n->path_len, n->preset};
     uint32_t c = esp_rom_crc32_le(0, (const uint8_t *)&n->id, offsetof(mesh_node_t, flags));   // id, key, names
     c = esp_rom_crc32_le(c, more, sizeof(more));
     c = esp_rom_crc32_le(c, (const uint8_t *)&n->hw, sizeof(n->hw));
@@ -1666,10 +1811,15 @@ static void store_nodes(int places, bool all)
     }
 }
 
-// Our position goes out by itself when the owner wants that: every so often while we move, once an
-// hour while we stay.
-#define SHARE_STAY_US (60 * 60 * 1000000LL)
+// Our position goes out by itself when the owner wants that. Less than an hour apart: every so often
+// while we move, once an hour while we stay. From an hour on: always that far apart, starts of the
+// device in between or not.
+#define SHARE_STAY_MIN 60
+#define SHARE_STAY_US (SHARE_STAY_MIN * 60 * 1000000LL)
+#define SHARE_CLOCK_US (60 * 60 * 1000000LL)    // after a start: so long we wait for the clock
 #define SHARE_MOVE_E7 9000                      // about 100 m
+
+static uint32_t s_shared_utc;                   // sent last, from the storage; 1 = before the clock was set
 
 static void share_position(int64_t now)
 {
@@ -1680,6 +1830,12 @@ static void share_position(int64_t now)
     const int every = mesh_host_share_min();
     if (every == 0 || s_sending || now < 60 * 1000000LL || (looked != 0 && now - looked < every * 60 * 1000000LL)) {
         return;
+    }
+    if (looked == 0 && every >= SHARE_STAY_MIN && s_shared_utc != 0) {
+        const uint32_t utc = now_utc();
+        if (utc == 0 ? now < SHARE_CLOCK_US : utc >= s_shared_utc && utc - s_shared_utc < every * 60U) {
+            return;
+        }
     }
     int32_t la;
     int32_t lo;
@@ -1692,6 +1848,11 @@ static void share_position(int64_t now)
         sent = now;
         lat = la;
         lon = lo;
+        if (every >= SHARE_STAY_MIN) {
+            const uint32_t utc = now_utc();
+            s_shared_utc = utc != 0 ? utc : s_shared_utc != 0 ? s_shared_utc : 1;
+            mesh_store_write("share", &s_shared_utc, sizeof(s_shared_utc));
+        }
     }
 }
 
@@ -1728,6 +1889,30 @@ static void late_clock(void)
     unlock();
 }
 
+// Private messages nobody acknowledged go out again, one at a time.
+static void send_again(int64_t now)
+{
+    for (int i = 0; i < SENT_MAX && !s_sending && !s_frozen; i++) {
+        sent_t *t = &s_sent[i];
+        if (t->uid == 0 || t->again == 0 || now < t->again) {
+            continue;
+        }
+        t->again = 0;
+        lock();
+        const mesh_msg_t *m = msg_find(t->net, t->uid);
+        const bool open = m != NULL && (m->status == MESH_ST_SENT || m->status == MESH_ST_RELAYED);
+        if (open && t->net == MESH_MC && t->tries == SEND_TRIES - 1) {
+            mesh_node_t *n = node_find(MESH_MC, m->peer);       // the known way may be gone: the last time through the whole network
+            if (n != NULL) {
+                n->flags &= (uint8_t)~MESH_NODE_PATH;
+            }
+        }
+        unlock();
+        const job_t j = {.kind = JOB_TEXT, .net = t->net, .uid = t->uid, .packet = t->tries, .fresh = t->fresh};
+        s_sending = open && queue_job(&j);
+    }
+}
+
 static void housekeeping(void)
 {
     air_age_restored();
@@ -1745,6 +1930,7 @@ static void housekeeping(void)
             unlock();
         }
     }
+    send_again(now);
     if (s_trace.waiting && now > s_trace_until) {
         s_trace.waiting = false;
         s_version++;
@@ -1801,26 +1987,28 @@ void mesh_svc_flush(void)
 
 // --- The task ---
 
-// Called from both modem tasks.
-static void on_packet(mesh_net_t net, const lora_packet_t *p, float rssi)
+// Called from the modem tasks.
+static void on_packet(mesh_rx_t rx, uint8_t sf, const lora_packet_t *p, float rssi)
 {
     if (p->crc_ok) {
-        s_packets[net]++;
-        s_heard_us[net] = esp_timer_get_time();
-        s_rx.cfo[net][s_rx.cfo_n[net] % CFO_KEEP] = p->cfo_hz;
-        s_rx.cfo_n[net]++;
+        s_packets[rx]++;
+        s_heard_us[rx] = esp_timer_get_time();
+        s_rx.cfo[rx][s_rx.cfo_n[rx] % CFO_KEEP] = p->cfo_hz;
+        s_rx.cfo_n[rx]++;
     } else {
-        s_bad[net]++;
+        s_bad[rx]++;
     }
-    static EXT_RAM_BSS_ATTR job_t jobs[MESH_NETS];      // one for each task
-    job_t *j = &jobs[net];
+    static EXT_RAM_BSS_ATTR job_t jobs[MESH_RXS];       // one for each task
+    job_t *j = &jobs[rx];
     j->kind = JOB_PACKET;
-    j->net = net;
+    j->net = rx == MESH_RX_MC ? MESH_MC : MESH_MT;
+    j->chan = (uint8_t)rx;
+    j->sf = sf;
     j->p = *p;
     j->rssi = rssi;
     j->time = now_utc();
     if (!queue_job(j)) {
-        s_dropped[net]++;           // counted, not logged: a full queue would flood the log
+        s_dropped[rx]++;            // counted, not logged: a full queue would flood the log
     }
 }
 
@@ -1831,19 +2019,19 @@ typedef struct {
     int16_t rssi;
     int8_t snr;
 } signal_slot_t;
-static EXT_RAM_BSS_ATTR signal_slot_t s_signal[MESH_NETS][MESH_SIGNAL_MIN];
-static int8_t s_signal_snr[MESH_NETS];
-static int16_t s_signal_rssi[MESH_NETS];
+static EXT_RAM_BSS_ATTR signal_slot_t s_signal[MESH_RXS][MESH_SIGNAL_MIN];
+static int8_t s_signal_snr[MESH_RXS];
+static int16_t s_signal_rssi[MESH_RXS];
 
 static uint32_t signal_minute(void)
 {
     return (uint32_t)(esp_timer_get_time() / 60000000) + 1;
 }
 
-static void signal_add(mesh_net_t net, float snr_db, float rssi)
+static void signal_add(mesh_rx_t rx, float snr_db, float rssi)
 {
     const uint32_t minute = signal_minute();
-    signal_slot_t *t = &s_signal[net][minute % MESH_SIGNAL_MIN];
+    signal_slot_t *t = &s_signal[rx][minute % MESH_SIGNAL_MIN];
     const int8_t snr = (int8_t)lroundf(snr_db);
     lock();
     if (t->minute != minute) {
@@ -1854,18 +2042,18 @@ static void signal_add(mesh_net_t net, float snr_db, float rssi)
         t->rssi = (int16_t)rssi;
     }
     t->packets++;
-    s_signal_snr[net] = snr;
-    s_signal_rssi[net] = (int16_t)rssi;
+    s_signal_snr[rx] = snr;
+    s_signal_rssi[rx] = (int16_t)rssi;
     unlock();
 }
 
-void mesh_svc_signal(mesh_net_t net, mesh_signal_t *out)
+void mesh_svc_signal(mesh_rx_t rx, mesh_signal_t *out)
 {
     *out = (mesh_signal_t){.snr = INT8_MIN, .rssi = INT16_MIN};
     const uint32_t minute = signal_minute();
     lock();
     for (int i = 0; i < MESH_SIGNAL_MIN; i++) {
-        const signal_slot_t *t = &s_signal[net][i];
+        const signal_slot_t *t = &s_signal[rx][i];
         if (t->minute == 0 || minute - t->minute >= MESH_SIGNAL_MIN) {
             continue;
         }
@@ -1875,26 +2063,27 @@ void mesh_svc_signal(mesh_net_t net, mesh_signal_t *out)
             out->rssi = t->rssi;
         }
     }
-    out->last_snr = s_signal_snr[net];
-    out->last_rssi = s_signal_rssi[net];
+    out->last_snr = s_signal_snr[rx];
+    out->last_rssi = s_signal_rssi[rx];
     unlock();
 }
 
 static void packet_job(const job_t *j)
 {
+    const mesh_rx_t rx = (mesh_rx_t)j->chan;
     lr_lora_cfg_t cfg;
-    mesh_modem_get(j->net, &cfg);
-    const uint32_t ms = lora_airtime_us(cfg.sf, cfg.bw_hz, j->p.cr, cfg.preamble, j->p.len) / 1000 + 1;
+    mesh_modem_get(j->net == MESH_MC ? MESH_RX_MC : MESH_RX_MT, &cfg);      // both profiles: all but the spreading factor
+    const uint32_t ms = lora_airtime_us(j->sf, cfg.bw_hz, j->p.cr, cfg.preamble, j->p.len) / 1000 + 1;
     mesh_hist_t *h = hist_now();
-    h->air_ms[j->net] += ms;
-    s_pk_now = packet_keep(j->net, false, j->p.data, j->p.len, &j->p, j->rssi, ms, j->p.cr);
+    h->air_ms[rx] += ms;
+    s_pk_now = packet_keep(j->net, j->sf, false, j->p.data, j->p.len, &j->p, j->rssi, ms, j->p.cr);
     if (j->p.crc_ok) {
-        h->good[j->net]++;
-        signal_add(j->net, j->p.snr_db, j->rssi);
+        h->good[rx]++;
+        signal_add(rx, j->p.snr_db, j->rssi);
         calibrate(j);
         (j->net == MESH_MT ? mt_packet : mc_packet)(j);
     } else {
-        h->bad[j->net]++;
+        h->bad[rx]++;
     }
     s_pk_now = NULL;
 }
@@ -1913,14 +2102,18 @@ static void svc_task(void *arg)
             packet_job(&j);
             break;
         case JOB_TEXT:
-            err = send_text(j.net, j.uid);
-            if (err != MESH_TX_OK) {
+            err = send_text(j.net, j.uid, (int)j.packet, j.fresh);
+            if (err != MESH_TX_OK && j.packet == 0) {
                 set_status(j.net, j.uid, MESH_ST_FAILED);
             }
+            err = j.packet == 0 ? err : MESH_TX_OK;     // it went out before: still waiting, nothing to report
             s_sending = false;
             break;
         case JOB_ANNOUNCE:
-            err = send_announce(j.net, j.local, j.peer, j.packet);
+            err = send_announce(j.net, j.net == MESH_MT ? SLOT(j.chan) * MESH_CHANS_MAX : 0, j.local, j.peer, j.packet);
+            if (j.net == MESH_MT && j.peer == 0 && mesh_svc_slot_preset(1) >= 0 && err == MESH_TX_OK) {
+                err = send_announce(j.net, MESH_CHANS_MAX, j.local, 0, 0);      // and to those who use the other profile
+            }
             s_sending = j.peer != 0 ? s_sending : false;
             break;
         case JOB_ASK:
@@ -1982,15 +2175,17 @@ void mesh_svc_get(mesh_svc_stat_t *out)
     const int64_t now = esp_timer_get_time();
     lock();
     for (int net = 0; net < MESH_NETS; net++) {
-        out->packets[net] = s_packets[net];
-        out->bad[net] = s_bad[net];
         out->sent[net] = s_sent_count[net];
-        out->last_heard[net] = s_heard_us[net] == 0 ? UINT32_MAX : (uint32_t)((now - s_heard_us[net]) / 1000000);
         for (int i = 0; i < MESH_NODES_MAX; i++) {
             out->nodes[net] += nodes_of(net)[i].id != 0;
         }
     }
     unlock();
+    for (int rx = 0; rx < MESH_RXS; rx++) {
+        out->packets[rx] = s_packets[rx];
+        out->bad[rx] = s_bad[rx];
+        out->last_heard[rx] = s_heard_us[rx] == 0 ? UINT32_MAX : (uint32_t)((now - s_heard_us[rx]) / 1000000);
+    }
     out->air_ms = air_used();
     out->air_limit_ms = MESH_AIR_LIMIT_MS;
     for (int net = 0; net < MESH_NETS; net++) {
@@ -2004,21 +2199,21 @@ void mesh_svc_get(mesh_svc_stat_t *out)
     out->crystal_ppb = mesh_radio_crystal_ppb();
 }
 
-void mesh_svc_rx(mesh_net_t net, mesh_svc_rx_t *out)
+void mesh_svc_rx(mesh_rx_t rx, mesh_svc_rx_t *out)
 {
     memset(out, 0, sizeof(*out));
     const int64_t now = esp_timer_get_time();
     for (int i = 0; i < SENDERS_MAX; i++) {
-        const sender_t *t = &s_rx.senders[net][i];
+        const sender_t *t = &s_rx.senders[rx][i];
         out->senders += t->us != 0 && now - t->us < SENDERS_WINDOW_US;
     }
-    out->readable = s_rx.readable[net];
-    out->no_key = s_rx.no_key[net];
-    const uint32_t n = s_rx.cfo_n[net];
+    out->readable = s_rx.readable[rx];
+    out->no_key = s_rx.no_key[rx];
+    const uint32_t n = s_rx.cfo_n[rx];
     out->cfo_count = n < CFO_KEEP ? (int)n : CFO_KEEP;
     float v[CFO_KEEP];
     for (int k = 0; k < out->cfo_count; k++) {
-        const float hz = s_rx.cfo[net][k];
+        const float hz = s_rx.cfo[rx][k];
         int at = k;
         for (; at > 0 && v[at - 1] > hz; at--) {
             v[at] = v[at - 1];
@@ -2031,15 +2226,15 @@ void mesh_svc_rx(mesh_net_t net, mesh_svc_rx_t *out)
         out->cfo_max_hz = (int32_t)v[out->cfo_count - 1];
     }
     out->cal_senders = s_cal_count;
-    out->dropped = s_dropped[net];
+    out->dropped = s_dropped[rx];
 }
 
-uint32_t mesh_svc_air_ms(mesh_net_t net, size_t text_len)
+uint32_t mesh_svc_air_ms(mesh_rx_t rx, size_t text_len)
 {
     lr_lora_cfg_t cfg;
-    mesh_modem_get(net, &cfg);
+    mesh_modem_get(rx, &cfg);
     // A little more than the packet will have: the exact length shows only once it is sealed.
-    const size_t packet = text_len + (net == MESH_MT ? 40 : 60);
+    const size_t packet = text_len + (rx != MESH_RX_MC ? 40 : 60);
     // Counted as transmit() books it (whole ms plus one).
     return lora_airtime_us(cfg.sf, cfg.bw_hz, cfg.cr, cfg.preamble, packet < 255 ? packet : 255) / 1000 + 1;
 }
@@ -2056,10 +2251,9 @@ uint32_t mesh_svc_msg_version(void)
 
 static void fill_chan_name(mesh_net_t net, mesh_msg_t *m)
 {
-    for (int i = 0; !m->direct && m->chan_name[0] == '\0' && i < s->cfg[net].nchan; i++) {
-        if (mesh_svc_chan_hash(net, i) == m->chan) {
-            strlcpy(m->chan_name, mesh_svc_chan_name(net, i), sizeof(m->chan_name));
-        }
+    const int chan = !m->direct && m->chan_name[0] == '\0' ? mesh_svc_msg_chan(net, m) : -1;
+    if (chan >= 0) {
+        strlcpy(m->chan_name, mesh_svc_chan_name(net, chan), sizeof(m->chan_name));
     }
 }
 
@@ -2083,7 +2277,7 @@ bool mesh_svc_message(mesh_net_t net, uint32_t uid, mesh_msg_t *out)
 
 uint32_t mesh_svc_chan_key(mesh_net_t net, int chan)
 {
-    return mesh_store_chan_key(mesh_svc_chan_hash(net, chan), mesh_svc_chan_name(net, chan));
+    return mesh_store_chan_key(mesh_svc_chan_hash(net, chan), mesh_svc_chan_name(net, chan), chan_flags(net, chan));
 }
 
 void mesh_svc_mark_read(mesh_net_t net, bool direct, uint32_t key)
@@ -2188,10 +2382,14 @@ bool mesh_svc_take_news(mesh_net_t *net, mesh_msg_t *out)
     return true;
 }
 
-size_t mesh_svc_text_max(mesh_net_t net)
+size_t mesh_svc_text_max(mesh_net_t net, int slot)
 {
     // In a MeshCore group the sender's name and ": " are part of the text.
-    return net == MESH_MT ? TEXT_MAX_MT : MC_MAX_TEXT - 2 - strlen(s->cfg[net].name);
+    if (net == MESH_MC) {
+        return MC_MAX_TEXT - 2 - strlen(s->cfg[net].name);
+    }
+    const int preset = mesh_svc_slot_preset(slot);
+    return preset >= 0 && s_presets[preset].sf >= 11 ? TEXT_MAX_SF11 : TEXT_MAX_MT;
 }
 
 mesh_tx_t mesh_svc_can_send(mesh_net_t net, bool direct, int chan, uint32_t peer, const char *text)
@@ -2208,18 +2406,19 @@ mesh_tx_t mesh_svc_can_send(mesh_net_t net, bool direct, int chan, uint32_t peer
     if (net == MESH_MC && now_utc() == 0) {
         return MESH_TX_NO_CLOCK;
     }
-    const size_t len = strlen(text);
-    if (len == 0 || len > mesh_svc_text_max(net)) {
-        return MESH_TX_TOO_LONG;
-    }
     mesh_node_t node;
     if (direct && (!mesh_svc_node(net, peer, &node) || !(node.flags & MESH_NODE_KEY))) {
         return MESH_TX_NO_KEY;
     }
-    if (!direct && (chan < 0 || chan >= s->cfg[net].nchan)) {
+    if (!direct && !chan_ok(net, chan)) {
         return MESH_TX_ERROR;
     }
-    const uint32_t ms = mesh_svc_air_ms(net, len);
+    const int way = direct && net == MESH_MT ? mesh_svc_node_slot(&node) * MESH_CHANS_MAX : direct ? 0 : chan;
+    const size_t len = strlen(text);
+    if (len == 0 || len > mesh_svc_text_max(net, SLOT(way))) {
+        return MESH_TX_TOO_LONG;
+    }
+    const uint32_t ms = mesh_svc_air_ms(rx_of(net, way), len);
     return air_used() + ms > MESH_AIR_LIMIT_MS ? MESH_TX_BUDGET : MESH_TX_OK;
 }
 
@@ -2261,6 +2460,9 @@ mesh_tx_t mesh_svc_send_reply(mesh_net_t net, bool direct, int chan, uint32_t pe
     strlcpy(m->text, text, sizeof(m->text));
     m->reply = reply;
     m->flags = reaction ? MESH_MSG_REACTION : 0;
+    if (!direct) {
+        m->flags |= chan_flags(net, chan);
+    }
     msg_changed(net, m);
     const job_t j = {.kind = JOB_TEXT, .net = net, .uid = m->uid};
     unlock();
@@ -2284,10 +2486,10 @@ mesh_tx_t mesh_svc_resend(mesh_net_t net, uint32_t uid)
     unlock();
     if (!in_ram) {
         // Only the newest messages can change their state: an older one goes out as a new message.
-        return mesh_svc_send_reply(net, copy.direct, copy.direct ? 0 : chan_by_hash(net, copy.chan, copy.chan_name), copy.peer,
+        return mesh_svc_send_reply(net, copy.direct, copy.direct ? 0 : mesh_svc_msg_chan(net, &copy), copy.peer,
                                    copy.text, copy.reply, (copy.flags & MESH_MSG_REACTION) != 0);
     }
-    const mesh_tx_t err = mesh_svc_can_send(net, copy.direct, copy.direct ? 0 : chan_by_hash(net, copy.chan, copy.chan_name),
+    const mesh_tx_t err = mesh_svc_can_send(net, copy.direct, copy.direct ? 0 : mesh_svc_msg_chan(net, &copy),
                                             copy.peer, copy.text);
     if (err != MESH_TX_OK) {
         return err;
@@ -2425,16 +2627,20 @@ void mesh_svc_cfg(mesh_net_t net, mesh_net_cfg_t *out)
     unlock();
 }
 
-static void apply_cfg(mesh_net_t net)
+static void apply_cfg(mesh_rx_t rx)
 {
-    lr_lora_cfg_t c;
+    const mesh_net_t net = rx == MESH_RX_MC ? MESH_MC : MESH_MT;
+    lr_lora_cfg_t c = {0};
     if (net == MESH_MT) {
-        mesh_svc_preset(s->cfg[net].preset, &c);
+        const int preset = mesh_svc_slot_preset(rx == MESH_RX_MT2 ? 1 : 0);
+        if (preset >= 0) {
+            mesh_svc_preset(preset, &c);
+        }
     } else {
         c = (lr_lora_cfg_t){.freq_hz = 869618000, .bw_hz = 62500, .sf = 8, .cr = 4, .sync_word = 0x12, .preamble = 32};
     }
     c.power_dbm = s->cfg[net].power_dbm;
-    mesh_modem_set(net, &c);
+    mesh_modem_set(rx, &c);
 }
 
 // MeshCore's apps do not take these characters in names.
@@ -2449,12 +2655,22 @@ static void clean_name(char *name)
     *to = '\0';
 }
 
+// Two receivers with the same profile would hear everything twice.
+static bool preset2_ok(mesh_net_t net, const mesh_net_cfg_t *c)
+{
+    return net == MESH_MT && c->preset2 <= PRESETS && c->preset2 != c->preset + 1;
+}
+
 void mesh_svc_set_cfg(mesh_net_t net, const mesh_net_cfg_t *cfg)
 {
     lock();
-    const bool profile = s->cfg[net].preset != cfg->preset;
+    const uint8_t preset = s->cfg[net].preset;
+    const uint8_t preset2 = s->cfg[net].preset2;
     s->cfg[net] = *cfg;
     mesh_net_cfg_t *c = &s->cfg[net];
+    c->preset2 = preset2_ok(net, c) ? c->preset2 : 0;
+    const bool first = c->preset != preset;
+    const bool second = c->preset2 != preset2;
     if (net == MESH_MC) {
         clean_name(c->name);
         c->name[mesh_text_cut(c->name, 24)] = '\0';
@@ -2465,8 +2681,11 @@ void mesh_svc_set_cfg(mesh_net_t net, const mesh_net_cfg_t *cfg)
     s_version++;
     s_msg_version++;
     unlock();
-    if (profile) {
-        apply_cfg(net);
+    if (first) {
+        apply_cfg((mesh_rx_t)net);
+    }
+    if (second) {
+        apply_cfg(MESH_RX_MT2);
     }
 }
 
@@ -2545,12 +2764,13 @@ bool mesh_svc_del_chan(mesh_net_t net, int chan)
 {
     lock();
     mesh_net_cfg_t *c = &s->cfg[net];
-    const bool ok = chan > 0 && chan < c->nchan;        // the first one stays: the network's own
+    const bool ok = chan > 0 && chan < c->nchan;        // the first one stays: the network's own; both profiles lose it
     if (ok) {
         memmove(&c->chan[chan], &c->chan[chan + 1], (size_t)(c->nchan - chan - 1) * sizeof(c->chan[0]));
         c->nchan--;
         memset(&c->chan[c->nchan], 0, sizeof(c->chan[0]));
         c->mute = (uint8_t)((c->mute & ((1 << chan) - 1)) | ((c->mute >> (chan + 1)) << chan));
+        c->mute2 = (uint8_t)((c->mute2 & ((1 << chan) - 1)) | ((c->mute2 >> (chan + 1)) << chan));
         s_dirty_cfg[net] = true;
         s_version++;
         s_msg_version++;
@@ -2687,9 +2907,14 @@ static void load(void)
 {
     for (int net = 0; net < MESH_NETS; net++) {
         const char *key = net == MESH_MT ? "cfgt" : "cfgc";
-        if (mesh_store_read(key, &s->cfg[net], sizeof(mesh_net_cfg_t)) != sizeof(mesh_net_cfg_t) ||
-            s->cfg[net].nchan > MESH_CHANS_MAX) {
+        if (mesh_store_read(key, &s->cfg[net], CFG_FIRST) != CFG_FIRST || s->cfg[net].nchan > MESH_CHANS_MAX) {
             default_cfg((mesh_net_t)net);
+        }
+        uint8_t second[2];
+        if (net == MESH_MT && mesh_store_read("cfgt2", second, sizeof(second)) == sizeof(second)) {
+            s->cfg[net].preset2 = second[0];
+            s->cfg[net].mute2 = second[1];
+            s->cfg[net].preset2 = preset2_ok(MESH_MT, &s->cfg[net]) ? second[0] : 0;
         }
         s_uid[net] = mesh_store_last_uid((mesh_net_t)net);
         for (uint32_t uid = s_uid[net] > MESH_KEEP_MAX ? s_uid[net] - MESH_KEEP_MAX + 1 : 1; uid <= s_uid[net]; uid++) {
@@ -2721,8 +2946,11 @@ static void start_task(void *arg)
     s = s_new;
     make_identity();
     load();
-    apply_cfg(MESH_MT);
-    apply_cfg(MESH_MC);
+    if (mesh_svc_slot_preset(1) >= 0) {
+        apply_cfg(MESH_RX_MT2);             // first: the ring both profiles share is then made long enough at once
+    }
+    apply_cfg(MESH_RX_MT);
+    apply_cfg(MESH_RX_MC);
     s_version++;
     svc_task(arg);
 }
@@ -2743,6 +2971,9 @@ bool mesh_svc_start(void)
         return false;
     }
     int32_t ppb = 0;
+    if (mesh_store_read("share", &s_shared_utc, sizeof(s_shared_utc)) != sizeof(s_shared_utc)) {
+        s_shared_utc = 0;
+    }
     if (mesh_store_read("xtal", &ppb, sizeof(ppb)) == sizeof(ppb)) {
         mesh_radio_tune(ppb);
     }
