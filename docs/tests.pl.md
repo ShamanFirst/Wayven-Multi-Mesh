@@ -2,6 +2,43 @@
 
 # Dziennik testów sprzętowych
 
+## 20 grudnia 2026 · Wayven Multi Mesh 0.1.1-rc.2
+
+**Jeden zestaw ESP32-S3-Zero z Core2021-HF, ROM 1.24.** Wersja testowa dodawała sztuczne pakiety LoRa do próbek odbieranych przez radio. W tej części niczego nie nadawaliśmy. Wyniki pokazują, czy dekodery nadążają. Nie mówią nic o zasięgu.
+
+| Profile Meshtastic | Odczytane |
+| --- | ---: |
+| Wszystkie pięć profili osobno i dziesięć par, 25 serii po sześć pakietów | 148 ze 150 |
+| ShortSlow + LongFast, próba powtórzona | 20 z 20 |
+| **MediumSlow + LongFast, próba powtórzona pod obciążeniem** | **31 z 40** |
+
+Z dekoderem z wersji 0.1.1-rc.1 przeszło 0 z 16 pakietów LongFast.
+
+**Prawdziwy ruch, 572 sekundy** przy jednoczesnym dekodowaniu ShortSlow, LongFast i MeshCore: 31 poprawnych pakietów ShortSlow i 34 MeshCore, żadnego uszkodzonego, bez utraty próbek. W tym czasie nikt w okolicy nie nadawał w LongFast.
+
+Na komputerze wszystkie dwadzieścia uporządkowanych par profili dekodowało się razem z MeshCore w tej samej chwili. Czułość różni się od poprzedniego dekodera o około 0,1 dB, przy 400 pakietach na każdy punkt.
+
+### Wiadomości z innymi urządzeniami
+
+Wersja testowa wymieniała wiadomości prywatne z RAK WisBlock RAK4631 z Meshtastic, z bliska. Na kanał publiczny niczego nie wysyłaliśmy. LongFast i pozostałe trzy profile działały jako drugi profil obok ShortSlow.
+
+| Próba | Dostarczone |
+| --- | ---: |
+| ShortSlow, 190 bajtów | 50 z 50 |
+| ShortFast, MediumFast i MediumSlow: teksty, odpowiedzi, reakcje, 190 bajtów, w obie strony | 24 z 24 |
+| LongFast: teksty, odpowiedzi i reakcje, w obie strony | 16 z 17 |
+| LongFast, 110 bajtów przy 22 dBm, jedno nadanie | 21 z 25 |
+| LongFast, 110 bajtów przy 22 dBm, z automatycznym ponawianiem | 8 z 8 |
+| **LongFast, 190 bajtów przy 22 dBm po przerwie, jedno nadanie** | **0 z 6** |
+
+Ostatni wiersz wyjaśnia, dlaczego w LongFast tekst może mieć najwyżej 110 bajtów. Przy 8 dBm te same długie wiadomości doszły 6 z 6 razy. Prawdopodobna przyczyna to kwarc modułu radiowego: jego częstotliwość zmienia się, gdy moduł nagrzewa się podczas nadawania, a LongFast znosi takie zmiany najsłabiej.
+
+**MeshCore:** ogłoszenia i wiadomości prywatne przeszły w obie strony między płytką a naszym drugim prototypem, z potwierdzeniami. Jedna wiadomość wymagała ponowienia.
+
+**48 minut odbioru** z ShortSlow, LongFast i MeshCore: 284 poprawne pakiety ShortSlow i 110 MeshCore, jeden uszkodzony. Strumień radiowy wznowił się raz, przerwa trwała 0,13 sekundy.
+
+**Zabezpieczenia i aktualizacja:** bez PIN-u eksport kluczy i aktualizacja są odrzucane. Urządzenie odrzuca też zły PIN, żądania z obcych stron i fałszywą sesję, a pięć błędnych prób blokuje logowanie. Aktualizacja z pliku uruchomiła się z drugiego slotu. Restart w ciągu pierwszej minuty przywrócił poprzednią wersję. Po minucie nowa wersja zostawała. Plik, który nie jest programem, został odrzucony.
+
 ## 18 grudnia 2026 · Wayven Multi Mesh 0.1.1-rc.1
 
 Na jednym zestawie ESP32-S3-Zero z Core2021-HF uruchomiliśmy lokalną kopię instalatora strony w Chrome przez Web Serial. Chrome porównał sumy SHA-256 czterech pobranych plików. ESP32 sprawdził zawartość flash wbudowanym poleceniem MD5. Niezależny odczyt przez USB potwierdził zgodność każdego bajtu i sum SHA-256. Po restarcie API urządzenia zwróciło właściwą wersję i identyfikator kompilacji.
@@ -41,10 +78,13 @@ Liczniki pakietów obejmują również ruch poza czatem. Nie znamy łącznej lic
 - **27 041 zapisów wiadomości** oraz **61 ponownych inicjalizacji** w teście pamięci wiadomości.
 - **1 631 symulowanych zaników zasilania** w osobnym teście odzyskiwania dziennika.
 
+Oba testy powtórzyliśmy dla 0.1.1-rc.2. Przeszły.
+
 Liczby opisują operacje w trakcie symulacji. Nie określają pojemności pamięci płytki, prędkości zapisu ani trwałości flash.
 
 ## Co jeszcze sprawdzamy
 
 - **Przerwy w odbiorze.** W osobnej sesji po 8 godz. i 18 min pracy urządzenie odnotowało 50 wznowień strumienia radiowego. W jednym z okien pomiarowych suma przerw w kategorii „inne” wyniosła około 10,2 s. Badamy przyczynę. Liczniki zapisu wskazały zero błędów i zero utraconych wiadomości. Pakiety pominięte przed dekodowaniem nie trafiają do tych liczników.
 - **Udostępnianie pozycji.** Safari na iPhonie 15 przekazało pozycję do lokalnego panelu. Odbiór na drugim urządzeniu po automatycznej wysyłce wymaga jeszcze próby z fikcyjnymi współrzędnymi.
-- **Próby terenowe.** Planujemy sprawdzić odbiór pakietu LongFast z eteru, przeprowadzić powtarzalne próby dostarczania wiadomości MeshCore i porównać wyniki na znanych odległościach.
+- **LongFast za pierwszym razem.** Szukamy przyczyny pojedynczych nadań, które przepadają.
+- **Próby terenowe.** Planujemy powtarzalne próby dostarczania wiadomości MeshCore, porównanie wyników na znanych odległościach i wielogodzinną pracę.

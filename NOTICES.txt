@@ -1,5 +1,5 @@
 
-Wayven Multi Mesh 0.1.1-rc.1 | Third-party notices
+Wayven Multi Mesh 0.1.1-rc.2 | Third-party notices
 --------------------------------------------------
 
 The project licence does not restrict third-party rights. See THIRD_PARTY.md and source headers. Includes licence texts for reference works and toolchain notices that may also cover optional modules. Original licences and attribution are preserved.
@@ -8,7 +8,7 @@ The project licence does not restrict third-party rights. See THIRD_PARTY.md and
 multimesh.map | Archive names observed in link map
 --------------------------------------------------
 
-libapp_update.a, libbootloader_support.a, libbtbb.a, libc.a, libcore.a, libcxx.a, libefuse.a, libesp-tls.a, libesp_app_format.a, libesp_coex.a, libesp_common.a, libesp_driver_gpio.a, libesp_driver_gptimer.a, libesp_driver_spi.a, libesp_driver_tsens.a, libesp_driver_usb_serial_jtag.a, libesp_event.a, libesp_http_server.a, libesp_https_server.a, libesp_hw_support.a, libesp_mm.a, libesp_netif.a, libesp_partition.a, libesp_phy.a, libesp_pm.a, libesp_psram.a, libesp_ringbuf.a, libesp_rom.a, libesp_security.a, libesp_system.a, libesp_timer.a, libesp_vfs_console.a, libesp_wifi.a, libespnow.a, libfreertos.a, libgcc.a, libhal.a, libheap.a, libhttp_parser.a, libjson.a, liblog.a, liblora.a, liblr2021.a, liblwip.a, libm.a, libmain.a, libmbedcrypto.a, libmbedtls.a, libmbedx509.a, libmesh.a, libnet80211.a, libnewlib.a, libnvs_flash.a, libphy.a, libpp.a, libpthread.a, libsoc.a, libspi_flash.a, libvfs.a, libwpa_supplicant.a, libxt_hal.a, libxtensa.a
+libapp_update.a, libbootloader_support.a, libbtbb.a, libc.a, libcore.a, libcxx.a, libefuse.a, libesp-tls.a, libesp_app_format.a, libesp_coex.a, libesp_common.a, libesp_driver_gpio.a, libesp_driver_gptimer.a, libesp_driver_spi.a, libesp_driver_tsens.a, libesp_driver_usb_serial_jtag.a, libesp_event.a, libesp_http_server.a, libesp_https_server.a, libesp_hw_support.a, libesp_mm.a, libesp_netif.a, libesp_partition.a, libesp_phy.a, libesp_pm.a, libesp_psram.a, libesp_ringbuf.a, libesp_rom.a, libesp_security.a, libesp_system.a, libesp_timer.a, libesp_vfs_console.a, libesp_wifi.a, libespnow.a, libfreertos.a, libgcc.a, libhal.a, libheap.a, libhttp_parser.a, libjson.a, liblog.a, liblora.a, liblr2021.a, liblwip.a, libm.a, libmain.a, libmbedcrypto.a, libmbedtls.a, libmbedx509.a, libmesh.a, libnet80211.a, libnewlib.a, libnvs_flash.a, libphy.a, libpp.a, libpthread.a, libsoc.a, libspi_flash.a, libstdc++.a, libvfs.a, libwpa_supplicant.a, libxt_hal.a, libxtensa.a
 
 
 bootloader/bootloader.map | Archive names observed in link map
