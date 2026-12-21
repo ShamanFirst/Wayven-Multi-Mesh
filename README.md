@@ -93,7 +93,13 @@ In a separate close-range ShortSlow test, all six encrypted messages and reactio
 
 ## Support Wayven Multi Mesh
 
-Help us buy antennas and radio modules to compare the range of both networks on the same trails.
+**“We’re at the mountain hut. Shall we order you a cup of tea?”** Today you can read that message from Meshtastic or MeshCore in your browser. Our next goal is to let you read it while your phone stays in your backpack.
+
+**What will your contribution fund?**
+
+- **A standalone device with an E Ink display.** We want to bring the radio and screen together in a single prototype you can take on the trail.
+- **Software development.** We’re working to get more messages through on the first try, even when both networks are busy.
+- **Field tests.** We’ll compare antennas and radio modules on the same routes to measure how far messages travel in forests and mountains.
 
 <p align="center">
   <a href="https://buymeacoffee.com/wayvenmultimesh"><img src="assets/buy-me-a-coffee.svg" width="240" alt="Support Wayven on Buy Me a Coffee"></a>

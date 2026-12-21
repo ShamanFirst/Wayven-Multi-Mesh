@@ -93,7 +93,13 @@ W osobnej próbie z bliska wszystkie sześć szyfrowanych wiadomości i reakcji 
 
 ## Wesprzyj Wayven Multi Mesh
 
-Pomóż nam kupić anteny i moduły radiowe. Dzięki nim porównamy zasięg obu sieci na tych samych trasach.
+**„Jesteśmy w schronisku. Zamówić Ci herbatę?”** Dziś taką wiadomość z Meshtastic lub MeshCore przeczytasz w przeglądarce. Chcemy, żeby następnym razem telefon mógł zostać w plecaku.
+
+**W czym pomoże Twoja wpłata?**
+
+- **Samodzielne urządzenie z ekranem E Ink.** Planujemy połączyć radio i wyświetlacz w jednej obudowie i zabrać gotowy prototyp na szlak.
+- **Rozwój oprogramowania.** Pracujemy nad tym, żeby więcej wiadomości docierało za pierwszym razem, także przy dużym ruchu w obu sieciach.
+- **Testy w terenie.** Porównamy anteny i moduły radiowe na tych samych trasach, żeby sprawdzić, jaki zasięg można uzyskać w lesie i w górach.
 
 <p align="center">
   <a href="https://buymeacoffee.com/wayvenmultimesh"><img src="assets/buy-me-a-coffee.svg" width="240" alt="Postaw nam kawę przez Buy Me a Coffee"></a>
