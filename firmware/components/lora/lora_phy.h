@@ -1,5 +1,5 @@
 // LoRa receiver in software: raw I/Q samples in, packets out. Plain C without ESP-IDF, so the same
-// code runs in the host test (tools/mesh/lora_host.c) on recordings and on simulated packets.
+// code runs in the host test (tests/host/lora_test.c) on simulated packets.
 //
 // Written for Wayven from the public description of the modulation (chirps, Gray mapping, diagonal
 // interleaver, Hamming codes, whitening). The receiver works on samples at two per chip:
@@ -24,6 +24,11 @@ typedef struct {
     int16_t re;
     int16_t im;
 } lora_s16_t;
+
+typedef struct {
+    int8_t re;
+    int8_t im;
+} lora_s8_t;
 
 typedef struct {
     float re;
@@ -67,6 +72,8 @@ typedef struct {
     float clock_ppm;            // error of our sample clock that the carrier no longer shows
     uint16_t max_preamble;      // symbols to wait for the sync word after a preamble was found
     uint32_t ring;              // samples kept, a power of two
+    bool shared;                // no ring of its own (lora_rx_put): several receivers of one channel
+                                // read one that the caller fills (lora_rx_share, lora_rx_take)
 } lora_rx_cfg_t;
 
 typedef struct {
@@ -109,6 +116,15 @@ void lora_rx_reset(lora_rx_t *rx);
 // Adds samples, then processes what is complete.
 void lora_rx_put(lora_rx_t *rx, const lora_s16_t *s, size_t n);
 void lora_rx_run(lora_rx_t *rx, lora_packet_cb cb, void *ctx);
+// Writes the front end's samples to a ring, size a power of two, from sample number head on. Rings
+// hold them as exactly as the radio gave them, in one byte for each part: slow memory is the limit here.
+void lora_ring_put(lora_s8_t *ring, uint32_t size, uint64_t head, const lora_s16_t *s, size_t n);
+// The ring for a receiver with cfg.shared, and how many samples were written to it so far: sample i is
+// at i modulo size. A new ring, or a jump, needs lora_rx_reset() after it.
+void lora_rx_share(lora_rx_t *rx, const lora_s8_t *ring, uint32_t size);
+void lora_rx_take(lora_rx_t *rx, uint64_t head);
+// Samples behind the newest one the receiver still reads, at most.
+uint32_t lora_rx_depth(uint8_t sf);
 // Samples taken so far; packets give their times in this count.
 uint64_t lora_rx_position(const lora_rx_t *rx);
 // A packet of this network is on the air now (for listening before talking).

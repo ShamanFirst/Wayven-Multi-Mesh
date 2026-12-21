@@ -4,7 +4,7 @@ one gzip file in firmware/main/www/. Without a time in it, so the same sources g
 Every language becomes a script next to it, <lang>.js.gz, from firmware/web/lang/<lang>.json: the
 Polish text is the key. A missing or left over text, or a lost {0}, stops the build.
 
-    python3 tools/gen_web.py [--html FILE]     FILE also gets the plain page (tools/usb_proxy.py)
+    python3 tools/gen_web.py [--html FILE]     FILE also gets the plain page
     python3 tools/gen_web.py --missing de      texts still to translate
 """
 import argparse
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "firmware" / "web"
 OUT = ROOT / "firmware" / "main" / "www"
 LANGS = ("en", "de", "el", "es", "fr", "it", "nl", "ru")          # Polish needs no words
-LOGO = ROOT / "docs" / "assets" / "wayven-logo-dark.svg"
+LOGO = ROOT / "docs" / "assets" / "wayven-multi-mesh-logo-dark.svg"
 
 
 def icons():
@@ -34,7 +34,7 @@ def icons():
 def logo():
     svg = re.sub(r"<\?xml[^>]*>|<title>.*?</title>", "", LOGO.read_text(encoding="utf-8"), flags=re.S)
     svg = re.sub(r'\s(width|height)="[^"]*"', "", svg, count=2)
-    return svg.replace('fill="#FFFFFF"', 'fill="currentColor"').strip()
+    return svg.replace('fill="#FFFFFF"', 'fill="currentColor"').replace('fill="#FF8A2B"', 'class="mm"').strip()
 
 
 def favicon():

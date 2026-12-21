@@ -1,11 +1,11 @@
-// Inner loops of lora_phy.c on 16-bit integers. On the ESP32-P4 they are vector code
-// (lora_simd.S, fft2r_sc16.S), elsewhere the plain C below gives the same numbers, which is
+// Inner loops of lora_phy.c on 16-bit integers. On the ESP32-S3 they are vector code
+// (lora_simd_s3.S, lora_fft_s3.S), elsewhere the plain C below gives the same numbers, which is
 // what the host test runs. Buffers are aligned to 16 bytes.
 #pragma once
 
 #include <stdint.h>
 
-// The plain versions, always there: the P4's self-test compares them with the vector code.
+// The plain versions, always there: they can be compared with the vector code.
 
 static inline int16_t lk_sat(int64_t v)
 {
@@ -16,6 +16,14 @@ static inline void lk_widen_c(const int8_t *in, int16_t *out, int blocks)
 {
     for (int i = 0; i < 16 * blocks; i++) {
         out[i] = (int16_t)(in[i] * 256);
+    }
+}
+
+// The rounded upper bytes.
+static inline void lk_narrow_c(const int16_t *in, int8_t *out, int blocks)
+{
+    for (int i = 0; i < 16 * blocks; i++) {
+        out[i] = (int8_t)(lk_sat((int64_t)in[i] + 128) >> 8);
     }
 }
 
@@ -112,8 +120,11 @@ void lk_fir(const int16_t *x, int16_t *out, int blocks, const int16_t *h, int ta
 // must fit 16 bits (|x| below 23170).
 void lk_cmul(const int16_t *x, const int16_t *w, int16_t *out, int blocks);
 
-// 16 * blocks signed bytes to 16-bit values, multiplied by 256.
+// 16 * blocks signed bytes to 16-bit values, multiplied by 256. in: any address; up to 16 bytes after
+// its end are read too.
 void lk_widen(const int8_t *in, int16_t *out, int blocks);
+// And back: 16 * blocks values over 256, rounded.
+void lk_narrow(const int16_t *in, int8_t *out, int blocks);
 // Half-band filter over interleaved I, Q: 4 * blocks complex outputs. x is the oldest sample of the
 // first output. h: the 12 taps at odd distances from the centre, then the centre one; sum 1 << 15.
 void lk_halfband(const int16_t *x, int16_t *out, int blocks, const int16_t *h);
@@ -124,13 +135,14 @@ void lk_decimate(const int16_t *x, int16_t *out, int n, const int16_t *h);
 uint32_t lk_dechirp(const int16_t *x, const int16_t *up, const int16_t *up2, int16_t *a, int16_t *b, int n);
 
 // FFT of n points in place: results over n, in bit-reversed order. w: cosine and sine of
-// 2 pi i / n for i below n / 2, in bit-reversed order (fft2r_sc16.S).
+// 2 pi i / n for i below n / 2, in bit-reversed order (lora_fft_s3.S).
 void wv_fft2r_sc16(int16_t *x, int n, const int16_t *w);
 #define lk_fft wv_fft2r_sc16
 
 #else
 
 #define lk_widen lk_widen_c
+#define lk_narrow lk_narrow_c
 #define lk_halfband lk_halfband_c
 #define lk_decimate lk_decimate_c
 #define lk_dechirp lk_dechirp_c

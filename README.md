@@ -8,7 +8,7 @@
 
 **Wayven Multi Mesh** lets you follow [Meshtastic®](https://meshtastic.org/) and [MeshCore](https://meshcore.io/) at the same time. Connect your phone to the board over Wi-Fi, open a browser and choose which network to reply on. Messaging works without an internet connection or a phone app.
 
-**[0.1.1-rc.1 · Pre-release](RELEASE.md)** · [Install and build](INSTALL.md) · [Licence](LICENSE)
+**[0.1.1-rc.2 · Pre-release](RELEASE.md)** · [Install and build](INSTALL.md) · [Licence](LICENSE)
 
 ## First setup
 
@@ -17,11 +17,22 @@
   <sub>English setup wizard · 4 steps · 12 s</sub>
 </p>
 
-Source available for personal, non-commercial use and private modifications. We verified USB installation, boot and the four-step Wi-Fi setup on an ESP32-S3-Zero. The measurements below are from prototype 0.1.0.
+Source available for personal, non-commercial use and private modifications. Version 0.1.1-rc.2 runs on our ESP32-S3-Zero and has exchanged messages with other devices on both networks. **LongFast reception is fixed in this version. If you installed 0.1.1-rc.1, please [update](INSTALL.md).** The 12-hour run and the six trials further down are from prototype 0.1.0.
 
 ![Meshtastic and MeshCore signals enter the same LR2021 radio. The ESP32-S3 decodes both streams and serves the dashboard over Wi-Fi.](assets/receiver.svg)
 
-The LR2021 captures a 500 kHz slice of the band. Two decoders on the ESP32-S3 read the same samples in parallel. Each conversation stays on its own network. The radio pauses reception while it transmits.
+The LR2021 captures a 500 kHz slice of the band. Decoders on the ESP32-S3 read the same samples in parallel. Each conversation stays on its own network. The radio pauses reception while it transmits.
+
+## Two Meshtastic profiles at once
+
+Is your town on ShortSlow while travellers use LongFast? Choose a second profile in the settings and follow both, next to MeshCore. Each profile gets its own channels in the chat. The second one is optional.
+
+<p align="center">
+  <a href="assets/two-profiles.webp"><img src="assets/two-profiles.webp" width="88%" alt="Chat with separate channel lists for ShortSlow and LongFast. Private conversations carry the name of their profile."></a><br>
+  <sub>Dashboard 0.1.1-rc.2 with sample data</sub>
+</p>
+
+[Which pairs we tested and how they performed →](docs/tests.md)
 
 ## What the radio hears
 
@@ -34,8 +45,9 @@ In one 12-hour run, the board received **3,658 Meshtastic packets** and **1,761 
 
 *Captured on the prototype in Polish. Select either image for a closer look. The dashboard supports nine languages.*
 
-- **Chat** privately, reply to a specific message and send reactions.
+- **Chat** privately, reply to a specific message and send reactions. An unacknowledged private message goes out again by itself.
 - **Check reception** with [signal strength, signal-to-noise ratio and airtime](assets/signal.webp).
+- **Look deeper** in Nerd mode with packet types, the busiest senders, hops, signal margin and an air time calculator.
 - **Keep message history** on the board through power cycles. The oldest entries roll off as storage fills.
 
 ## Six trials, six acknowledgements
@@ -50,7 +62,7 @@ We paired the prototype with a RAK WisBlock RAK4631 running Meshtastic 2.7.26. A
 
 The prototype pairs a **Waveshare ESP32-S3-Zero** with a **Core2021-HF** module and an 868 MHz antenna. The [hardware guide](docs/hardware.md) shows all nine connections and how to identify BOOT and RESET.
 
-Next up are over-the-air LongFast reception, a field comparison of antennas and confirmation that a second device receives a position shared from a phone. We are also investigating occasional gaps in reception.
+Next up are range tests in the field, a comparison of antennas and confirmation that a second device receives a position shared from a phone. We are also investigating occasional gaps in reception.
 
 ## Take part
 

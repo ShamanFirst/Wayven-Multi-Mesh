@@ -23,6 +23,7 @@
 #define LEVEL_EVERY      8          // visits between two looks at the real FIFO level
 #define FLAG_EVERY       8          // and at its loss flags: samples reach the decoders only after a good look
 #define CENTRE_HZ        869525000
+#define QUICK_STARTS 30          // failed starts of the stream tried again at once
 #define BUS_RETRY_US     (5 * 1000000LL)    // a bus that did not open is tried again this often
 
 static const char *TAG = "mesh_radio";
@@ -379,6 +380,7 @@ static void radio_task(void *arg)
     int64_t bus_retry_at = esp_timer_get_time() + BUS_RETRY_US;
     int64_t last_visit = 0;
     int64_t retry_at = 0;
+    int failed = 0;                             // starts in a row
     unsigned visit = 0;
     int64_t mark_us = 0;                        // when the level was read
     int level_at_mark = 0;                      // that level less what was taken out since
@@ -415,8 +417,10 @@ static void radio_task(void *arg)
                 continue;
             }
             err = start_stream();
-            // Short of memory the radio itself is fine: try again soon.
-            retry_at = esp_timer_get_time() + (err == ESP_ERR_NO_MEM ? 200000LL : 10 * 1000000LL);
+            // Short of memory the radio itself is fine, and a strong sender close by upsets its calibration
+            // only as long as he is on the air: try again soon. A radio that stays silent is asked rarely.
+            failed = err == ESP_OK ? 0 : failed + 1;
+            retry_at = esp_timer_get_time() + (err == ESP_ERR_NO_MEM ? 200000LL : failed <= QUICK_STARTS ? 60000LL : 10 * 1000000LL);
             last_visit = 0;
             if (err != ESP_OK) {
                 gap_retag(MESH_GAP_OTHER);

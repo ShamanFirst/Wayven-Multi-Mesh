@@ -33,6 +33,7 @@
 #include "web.h"
 
 static const char *const NET_ID[MESH_NETS] = {"mt", "mc"};
+static const char *const RX_ID[MESH_RXS] = {"mt", "mc", "mt2"};
 static const char *const YES_NO[2] = {"false", "true"};
 #define B(x) YES_NO[(x) ? 1 : 0]
 
@@ -138,7 +139,20 @@ static mesh_net_cfg_t *net_cfg(mesh_net_t net)
     return c;
 }
 
-// --- Conversations: "ch:<index>" or "dm:<node, 8 hex digits>" ---
+// Name of a Meshtastic profile kept as its number + 1, "" when it is not known.
+static const char *profile(int one)
+{
+    return one > 0 && one <= mesh_svc_preset_count() ? mesh_svc_preset(one - 1, NULL) : "";
+}
+
+// Profiles received now, 1 or 2; MeshCore has one.
+static int slots(mesh_net_t net)
+{
+    return net == MESH_MT && mesh_svc_slot_preset(1) >= 0 ? 2 : 1;
+}
+
+// --- Conversations: "ch:<index>" or "dm:<node, 8 hex digits>". Channels of Meshtastic's second profile
+// go on from MESH_CHANS_MAX ---
 
 typedef struct {
     bool direct;
@@ -152,7 +166,7 @@ static bool conv_of(mesh_net_t net, const char *s, conv_t *out)
     if (strncmp(s, "ch:", 3) == 0) {
         mesh_net_cfg_t *cfg = net_cfg(net);
         const long i = strtol(s + 3, &end, 10);
-        const bool ok = cfg != NULL && end != s + 3 && *end == '\0' && i >= 0 && i < cfg->nchan;
+        const bool ok = cfg != NULL && end != s + 3 && *end == '\0' && i >= 0 && i < slots(net) * MESH_CHANS_MAX && i % MESH_CHANS_MAX < cfg->nchan;
         free(cfg);
         if (ok) {
             *out = (conv_t){.chan = (int)i, .key = mesh_svc_chan_key(net, (int)i)};
@@ -198,19 +212,18 @@ static void msg_json(sbuf_t *b, mesh_net_t net, const mesh_msg_t *m, bool conv)
     if (m->mc_time != 0) {
         sb_addf(b, ",\"mct\":%u", (unsigned)m->mc_time);
     }
+    if (net == MESH_MT && MESH_MSG_PRESET(m->flags) != 0) {
+        sb_addf(b, ",\"p\":\"%s\"", profile(MESH_MSG_PRESET(m->flags)));
+    }
     if (conv) {
         if (m->direct) {
             sb_addf(b, ",\"c\":\"dm:%08x\"", (unsigned)m->peer);
         } else {
-            mesh_net_cfg_t *cfg = net_cfg(net);
-            for (int i = 0; cfg != NULL && i < cfg->nchan; i++) {
-                if (mesh_svc_chan_hash(net, i) == m->chan) {
-                    sb_addf(b, ",\"c\":\"ch:%d\",\"cn\":", i);
-                    sb_str(b, mesh_svc_chan_name(net, i));
-                    break;
-                }
+            const int i = mesh_svc_msg_chan(net, m);
+            if (i >= 0) {
+                sb_addf(b, ",\"c\":\"ch:%d\",\"cn\":", i);
+                sb_str(b, mesh_svc_chan_name(net, i));
             }
-            free(cfg);
         }
     }
     sb_add(b, "}");
@@ -229,6 +242,21 @@ static void add_net(sbuf_t *b)
     sb_add(b, "}");
 }
 
+static void signal_json(sbuf_t *b, mesh_rx_t rx)
+{
+    mesh_signal_t sig;
+    mesh_svc_signal(rx, &sig);
+    if (sig.packets > 0) {
+        sb_addf(b, "\"sig\":{\"n\":%d,\"snr\":%d,\"rssi\":%d,\"last_snr\":%d,\"last_rssi\":%d},", sig.packets, sig.snr, sig.rssi, sig.last_snr,
+                sig.last_rssi);
+    }
+}
+
+static long heard_s(const mesh_svc_stat_t *st, mesh_rx_t rx)
+{
+    return st->last_heard[rx] == UINT32_MAX ? -1L : (long)st->last_heard[rx];
+}
+
 static void state_net(sbuf_t *b, mesh_net_t net, const mesh_svc_stat_t *st, mesh_msg_t *m)
 {
     mesh_net_cfg_t *cfg = net_cfg(net);
@@ -244,27 +272,40 @@ static void state_net(sbuf_t *b, mesh_net_t net, const mesh_svc_stat_t *st, mesh
     lr_lora_cfg_t l;
     mesh_modem_get(net, &l);
     sb_addf(b, "{\"id\":\"%s\",\"me\":\"%s\",\"sf\":%u,", NET_ID[net], me, l.sf);
-    mesh_signal_t sig;
-    mesh_svc_signal(net, &sig);
-    if (sig.packets > 0) {
-        sb_addf(b, "\"sig\":{\"n\":%d,\"snr\":%d,\"rssi\":%d,\"last_snr\":%d,\"last_rssi\":%d},", sig.packets, sig.snr, sig.rssi, sig.last_snr,
-                sig.last_rssi);
+    signal_json(b, (mesh_rx_t)net);
+    if (net == MESH_MT) {
+        // Profiles received at once. The first one's reception is also that of the network above.
+        static EXT_RAM_BSS_ATTR mesh_modem_stat_t ms;
+        mesh_modem_stat(&ms, false);
+        sb_add(b, "\"profiles\":[");
+        for (int i = 0; i < slots(net); i++) {
+            const mesh_rx_t rx = i == 0 ? MESH_RX_MT : MESH_RX_MT2;
+            mesh_modem_get(rx, &l);
+            sb_addf(b, "%s{\"name\":\"%s\",\"sf\":%u,", i ? "," : "", mesh_svc_preset(mesh_svc_slot_preset(i), NULL), l.sf);
+            signal_json(b, rx);
+            sb_addf(b, "\"text_max\":%u,", (unsigned)mesh_svc_text_max(net, i));
+            sb_addf(b, "\"ok\":%s,\"packets\":%u,\"heard_s\":%ld}", B(ms.ready[rx]), (unsigned)st->packets[rx], heard_s(st, rx));
+        }
+        sb_add(b, "],");
     }
     sb_add(b, "\"name\":");
     sb_str(b, cfg->name);
     sb_addf(b, ",\"nodes\":%d,\"full\":%s,\"unread\":%d,\"packets\":%u,\"bad\":%u,\"sent\":%u,\"heard_s\":%ld,\"text_max\":%u,\"chans\":[",
             st->nodes[net], B(st->nodes[net] >= MESH_NODES_MAX), st->unread[net], (unsigned)st->packets[net], (unsigned)st->bad[net],
-            (unsigned)st->sent[net], st->last_heard[net] == UINT32_MAX ? -1L : (long)st->last_heard[net],
-            (unsigned)mesh_svc_text_max(net));
+            (unsigned)st->sent[net], heard_s(st, (mesh_rx_t)net),
+            (unsigned)mesh_svc_text_max(net, 0));
     const int n = mesh_store_convs(net, conv, 64);
-    for (int i = 0; i < cfg->nchan; i++) {
+    for (int k0 = 0; k0 < slots(net) * cfg->nchan; k0++) {
+        const int place = k0 % cfg->nchan;
+        const int slot = k0 / cfg->nchan;
+        const int i = slot * MESH_CHANS_MAX + place;
         const uint32_t key = mesh_svc_chan_key(net, i);
         const mesh_conv_t *c = NULL;
         for (int k = 0; k < n && c == NULL; k++) {
             c = !conv[k].direct && conv[k].key == key ? &conv[k] : NULL;
         }
-        sb_addf(b, "%s{\"c\":\"ch:%d\",\"open\":%s,\"mute\":%s,\"count\":%d,\"unread\":%d,\"name\":", i ? "," : "", i,
-                B(chan_open(net, cfg, i)), B((cfg->mute >> i) & 1), c ? c->count : 0, c ? c->unread : 0);
+        sb_addf(b, "%s{\"c\":\"ch:%d\",\"slot\":%d,\"open\":%s,\"mute\":%s,\"count\":%d,\"unread\":%d,\"name\":", k0 ? "," : "", i, slot,
+                B(chan_open(net, cfg, place)), B(((slot ? cfg->mute2 : cfg->mute) >> place) & 1), c ? c->count : 0, c ? c->unread : 0);
         sb_str(b, mesh_svc_chan_name(net, i));
         if (c != NULL && mesh_svc_message(net, c->last_uid, m)) {
             sb_add(b, ",\"last\":");
@@ -280,8 +321,8 @@ static void state_net(sbuf_t *b, mesh_net_t net, const mesh_svc_stat_t *st, mesh
         mesh_node_t node;
         const bool known = mesh_svc_node(net, conv[k].key, &node);
         const bool last = mesh_svc_message(net, conv[k].last_uid, m);
-        sb_addf(b, "%s{\"c\":\"dm:%08x\",\"mute\":%s,\"count\":%d,\"unread\":%d,\"name\":", i++ ? "," : "", (unsigned)conv[k].key,
-                B(known && (node.user & MESH_USER_MUTE)), conv[k].count, conv[k].unread);
+        sb_addf(b, "%s{\"c\":\"dm:%08x\",\"slot\":%d,\"mute\":%s,\"count\":%d,\"unread\":%d,\"name\":", i++ ? "," : "", (unsigned)conv[k].key,
+                known && net == MESH_MT ? mesh_svc_node_slot(&node) : 0, B(known && (node.user & MESH_USER_MUTE)), conv[k].count, conv[k].unread);
         sb_str(b, known && node.name[0] != '\0' ? node.name : last ? m->who : "");
         if (last) {
             sb_add(b, ",\"last\":");
@@ -352,12 +393,14 @@ static void conv_head(sbuf_t *b, mesh_net_t net, const conv_t *c)
     char id[16] = "";
     bool can = true;
     bool mute = false;
+    int slot = c->direct ? 0 : c->chan / MESH_CHANS_MAX;
     if (c->direct) {
         mesh_node_t n;
         const bool known = mesh_svc_node(net, c->key, &n);
         if (known) {
             node_id(net, &n, id, sizeof(id));
             mute = n.user & MESH_USER_MUTE;
+            slot = net == MESH_MT ? mesh_svc_node_slot(&n) : 0;
         }
         strlcpy(title, known && n.name[0] != '\0' ? n.name : id, sizeof(title));
         if (title[0] == '\0') {
@@ -371,14 +414,14 @@ static void conv_head(sbuf_t *b, mesh_net_t net, const conv_t *c)
         strlcpy(title, mesh_svc_chan_name(net, c->chan), sizeof(title));
         mesh_net_cfg_t *cfg = net_cfg(net);
         if (cfg != NULL) {
-            note = chan_open(net, cfg, c->chan) ? "Kanał publiczny: każdy może czytać" : "Kanał z własnym kluczem";
-            mute = (cfg->mute >> c->chan) & 1;
+            note = chan_open(net, cfg, c->chan % MESH_CHANS_MAX) ? "Kanał publiczny: każdy może czytać" : "Kanał z własnym kluczem";
+            mute = ((slot ? cfg->mute2 : cfg->mute) >> (c->chan % MESH_CHANS_MAX)) & 1;
             free(cfg);
         }
     }
     sb_add(b, "\"title\":");
     sb_str(b, title);
-    sb_addf(b, ",\"id\":\"%s\",\"can_write\":%s,\"mute\":%s,\"sub\":", id, B(can), B(mute));
+    sb_addf(b, ",\"id\":\"%s\",\"slot\":%d,\"can_write\":%s,\"mute\":%s,\"sub\":", id, slot, B(can), B(mute));
     sb_str(b, note);
 }
 
@@ -456,6 +499,9 @@ static void node_json(sbuf_t *b, mesh_net_t net, const mesh_node_t *n)
             B(n->flags & MESH_NODE_KEY_DIFF), B((n->flags & MESH_NODE_KEY) && (net == MESH_MT || n->type == MC_NODE_CHAT)));
     sb_addf(b, ",\"heard\":%u,\"first\":%u,\"packets\":%u,\"hops\":%d,\"relay\":%u", (unsigned)n->heard, (unsigned)n->first,
             (unsigned)n->packets, n->hops == 255 ? -1 : n->hops, n->relay);
+    if (net == MESH_MT && n->preset != 0) {
+        sb_addf(b, ",\"p\":\"%s\"", profile(n->preset));
+    }
     if (n->flags & MESH_NODE_KEY) {
         sb_add(b, ",\"pub\":");
         sb_hex(b, n->key, 32);
@@ -541,14 +587,54 @@ static int get_packets(const char *q, sbuf_t *b)
             continue;
         }
         sb_addf(b, "%s{\"seq\":%u,\"t\":%u,\"up\":%u,\"net\":\"%s\",\"tx\":%s,\"st\":%u,\"port\":%d,\"air\":%u,\"snr\":%.1f,\"rssi\":%d,\"cfo\":%.0f,"
-                   "\"cr\":%u,\"pre\":%u,\"d\":", k++ ? "," : "", (unsigned)p->seq, (unsigned)p->time, (unsigned)p->up_ms, NET_ID[p->net],
-                B(p->tx), p->state, p->port, (unsigned)p->air_ms, (double)p->snr, p->rssi, (double)p->cfo_hz, p->cr, p->preamble);
+                   "\"cr\":%u,\"sf\":%u,\"pre\":%u,\"d\":", k++ ? "," : "", (unsigned)p->seq, (unsigned)p->time, (unsigned)p->up_ms, NET_ID[p->net],
+                B(p->tx), p->state, p->port, (unsigned)p->air_ms, (double)p->snr, p->rssi, (double)p->cfo_hz, p->cr, p->sf, p->preamble);
         sb_hex(b, p->data, p->len);
         sb_add(b, "}");
     }
     free(p);
     sb_add(b, "]}");
     return 200;
+}
+
+// Where the processor's time goes, since the last question but at least a second: both cores (all but
+// the idle tasks) and the tasks that live as long as the program. Wi-Fi and the pages are the rest.
+static const struct { const char *task; uint8_t core; } CPU_TASKS[] = {{"mesh_radio", 1}, {"modem_mt", 1}, {"modem_mt2", 0}, {"modem_mc", 0},
+                                                                      {"mesh_svc", 0}};
+#define CPU_N (sizeof(CPU_TASKS) / sizeof(CPU_TASKS[0]))
+
+static void cpu_json(sbuf_t *b)
+{
+    static TaskHandle_t task[CPU_N];
+    static uint32_t last[2 + CPU_N];
+    static float part[2 + CPU_N];
+    static int64_t at;
+    const int64_t now = esp_timer_get_time();
+    if (now - at >= 1000000) {
+        for (size_t i = 0; i < 2 + CPU_N; i++) {
+            uint32_t t = 0;
+            if (i < 2) {
+                t = (uint32_t)ulTaskGetIdleRunTimeCounterForCore((BaseType_t)i);
+            } else {
+                task[i - 2] = task[i - 2] != NULL ? task[i - 2] : xTaskGetHandle(CPU_TASKS[i - 2].task);
+                if (task[i - 2] != NULL) {
+                    TaskStatus_t st;
+                    vTaskGetInfo(task[i - 2], &st, pdFALSE, eRunning);      // the state is not asked for: no search
+                    t = (uint32_t)st.ulRunTimeCounter;
+                }
+            }
+            const float p = at != 0 && now - at < 60000000 ? (float)(t - last[i]) / (float)(now - at) : 0;
+            part[i] = i < 2 && at != 0 ? 1.0f - p : p;
+            part[i] = part[i] < 0 ? 0 : part[i] > 1 ? 1 : part[i];
+            last[i] = t;
+        }
+        at = now;
+    }
+    sb_addf(b, "\"cpu\":[%.3f,%.3f],\"tasks\":[", (double)part[0], (double)part[1]);
+    for (size_t i = 0; i < CPU_N; i++) {
+        sb_addf(b, "%s{\"id\":\"%s\",\"core\":%u,\"part\":%.3f}", i ? "," : "", CPU_TASKS[i].task, CPU_TASKS[i].core, (double)part[2 + i]);
+    }
+    sb_add(b, "],");
 }
 
 static int get_stats(sbuf_t *b)
@@ -572,7 +658,9 @@ static int get_stats(sbuf_t *b)
                                       "zasilanie", "blokada procesora"};
     const int reset = (int)esp_reset_reason();
     const uint32_t in = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    sb_addf(b, "{\"sys\":{\"temp\":%.1f,\"ram\":%u,\"ram_min\":%u,\"ram_block\":%u,\"psram\":%u,\"psram_min\":%u,\"up\":%lld,\"reset\":", (double)temp,
+    sb_add(b, "{\"sys\":{");
+    cpu_json(b);
+    sb_addf(b, "\"temp\":%.1f,\"ram\":%u,\"ram_min\":%u,\"ram_block\":%u,\"psram\":%u,\"psram_min\":%u,\"up\":%lld,\"reset\":", (double)temp,
             (unsigned)heap_caps_get_free_size(in), (unsigned)heap_caps_get_minimum_free_size(in),
             (unsigned)heap_caps_get_largest_free_block(in), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM), (long long)(esp_timer_get_time() / 1000000));
@@ -592,16 +680,16 @@ static int get_stats(sbuf_t *b)
             (unsigned)g.gap_ms[MESH_GAP_TX], (unsigned)g.gap_ms[MESH_GAP_FIFO], (unsigned)g.gap_ms[MESH_GAP_SPI],
             (unsigned)g.gap_ms[MESH_GAP_OTHER], (unsigned)m.pairs, (unsigned)m.pairs_mixed, (unsigned)m.skipped_ms);
     sb_addf(b, "\"air\":{\"used\":%u,\"limit\":%u},\"nets\":[", (unsigned)st.air_ms, (unsigned)st.air_limit_ms);
-    for (int i = 0; i < MESH_NETS; i++) {
+    for (int i = 0; i < (slots(MESH_MT) == 2 ? MESH_RXS : MESH_RX_MT2); i++) {
         mesh_svc_rx_t x;
-        mesh_svc_rx((mesh_net_t)i, &x);
+        mesh_svc_rx((mesh_rx_t)i, &x);
         lr_lora_cfg_t l;
-        mesh_modem_get((mesh_net_t)i, &l);
-        sb_addf(b, "%s{\"id\":\"%s\",\"freq\":%u,\"bw\":%u,\"sf\":%u,\"cr\":%u,\"pre\":%u,\"sync\":%u,\"dbm\":%d,\"load\":%.3f,\"lag\":%u,\"lag_max\":%u,", i ? "," : "",
-                NET_ID[i], (unsigned)l.freq_hz, (unsigned)l.bw_hz, l.sf, l.cr + 4, l.preamble, l.sync_word, l.power_dbm, (double)m.load[i],
+        mesh_modem_get((mesh_rx_t)i, &l);
+        sb_addf(b, "%s{\"id\":\"%s\",\"ok\":%s,\"freq\":%u,\"bw\":%u,\"sf\":%u,\"cr\":%u,\"pre\":%u,\"sync\":%u,\"dbm\":%d,\"load\":%.3f,\"lag\":%u,\"lag_max\":%u,", i ? "," : "",
+                RX_ID[i], B(m.ready[i]), (unsigned)l.freq_hz, (unsigned)l.bw_hz, l.sf, l.cr + 4, l.preamble, l.sync_word, l.power_dbm, (double)m.load[i],
                 (unsigned)m.lag_ms[i], (unsigned)m.max_lag_ms[i]);
         sb_addf(b, "\"good\":%u,\"bad\":%u,\"sent\":%u,\"senders\":%u,\"readable\":%u,\"no_key\":%u,\"dropped\":%u,\"candidates\":%u,\"syncs\":%u,"
-                   "\"headers\":%u,\"cfo\":%d,\"cfo_min\":%d,\"cfo_max\":%d}", (unsigned)st.packets[i], (unsigned)st.bad[i], (unsigned)st.sent[i],
+                   "\"headers\":%u,\"cfo\":%d,\"cfo_min\":%d,\"cfo_max\":%d}", (unsigned)st.packets[i], (unsigned)st.bad[i], (unsigned)(i < MESH_NETS ? st.sent[i] : 0),
                 (unsigned)x.senders, (unsigned)x.readable, (unsigned)x.no_key, (unsigned)x.dropped, (unsigned)m.rx[i].candidates,
                 (unsigned)m.rx[i].syncs, (unsigned)m.rx[i].headers, (int)x.cfo_hz, (int)x.cfo_min_hz, (int)x.cfo_max_hz);
     }
@@ -609,15 +697,16 @@ static int get_stats(sbuf_t *b)
     mesh_hist_t *h = heap_caps_malloc(MESH_HIST_STEPS * sizeof(*h), MALLOC_CAP_SPIRAM);
     const int n = h != NULL ? mesh_svc_history(h, MESH_HIST_STEPS) : 0;
     for (int i = 0; i < n; i++) {
-        sb_addf(b, "%s[%u,%u]", i ? "," : "", h[i].good[0], h[i].good[1]);
+        sb_addf(b, "%s[%u,%u,%u]", i ? "," : "", h[i].good[0], h[i].good[1], h[i].good[2]);
     }
     sb_add(b, "],\"bad\":[");
     for (int i = 0; i < n; i++) {
-        sb_addf(b, "%s[%u,%u]", i ? "," : "", h[i].bad[0], h[i].bad[1]);
+        sb_addf(b, "%s[%u,%u,%u]", i ? "," : "", h[i].bad[0], h[i].bad[1], h[i].bad[2]);
     }
     sb_add(b, "],\"air\":[");
     for (int i = 0; i < n; i++) {
-        sb_addf(b, "%s[%u,%u,%u]", i ? "," : "", (unsigned)h[i].air_ms[0], (unsigned)h[i].air_ms[1], (unsigned)h[i].tx_ms);
+        sb_addf(b, "%s[%u,%u,%u,%u]", i ? "," : "", (unsigned)h[i].air_ms[0], (unsigned)h[i].air_ms[1], (unsigned)h[i].tx_ms,
+                (unsigned)h[i].air_ms[2]);
     }
     sb_add(b, "],\"noise\":[");
     for (int i = 0; i < n; i++) {
@@ -794,7 +883,7 @@ static int get_cfg(sbuf_t *b)
         sb_str(b, c->short_name);
         sb_add(b, ",\"region\":");
         sb_str(b, c->region);
-        sb_addf(b, ",\"preset\":%u,\"hops\":%u,\"dbm\":%d,\"ack\":%s,\"position\":%s,\"answer\":%s,\"announce_h\":%u,\"chans\":[", c->preset, c->hops,
+        sb_addf(b, ",\"preset\":%u,\"preset2\":%d,\"hops\":%u,\"dbm\":%d,\"ack\":%s,\"position\":%s,\"answer\":%s,\"announce_h\":%u,\"chans\":[", c->preset, c->preset2 - 1, c->hops,
                 c->power_dbm, B(c->ack), B(c->position), B(c->answer), c->announce_h);
         for (int i = 0; i < c->nchan; i++) {
             sb_addf(b, "%s{\"name\":", i ? "," : "");
@@ -833,6 +922,7 @@ static int post_net_cfg(const cJSON *j, sbuf_t *b)
         bad = "Region może mieć do 23 znaków";
     }
     const int preset = (int)num_of(j, "preset", c->preset);
+    const int preset2 = (int)num_of(j, "preset2", c->preset2 - 1);      // -1: none
     const int hops = (int)num_of(j, "hops", c->hops);
     const int dbm = (int)num_of(j, "dbm", c->power_dbm);
     const int every = (int)num_of(j, "announce_h", c->announce_h);
@@ -840,6 +930,12 @@ static int post_net_cfg(const cJSON *j, sbuf_t *b)
         (every > 0 && every < 3)) {
         bad = "Wartość spoza zakresu";
     }
+    if (preset2 < -1 || preset2 >= mesh_svc_preset_count() || (net == MESH_MC && preset2 != -1)) {
+        bad = "Wartość spoza zakresu";
+    } else if (preset2 == preset && has(j, "preset2")) {
+        bad = "Wybierz dwa różne profile";
+    }
+    c->preset2 = (uint8_t)(preset2 == preset ? 0 : preset2 + 1);
     c->preset = (uint8_t)preset;
     c->hops = (uint8_t)hops;
     c->power_dbm = (int8_t)dbm;
@@ -953,7 +1049,7 @@ static int post_dev_cfg(const cJSON *j, sbuf_t *b)
     d->gps = has(j, "gps") ? cJSON_IsTrue(cJSON_GetObjectItem(j, "gps")) : d->gps;
     if (has(j, "share_min")) {
         const int v = (int)num_of(j, "share_min", 0);
-        d->share_min = (uint16_t)(v <= 0 ? 0 : v < 5 ? 5 : v > 1440 ? 1440 : v);
+        d->share_min = (uint16_t)(v <= 0 ? 0 : v < 5 ? 5 : v > 2880 ? 2880 : v);
     }
     if (has(j, "share_bits")) {
         const int v = (int)num_of(j, "share_bits", 16);
@@ -994,11 +1090,16 @@ static int post_chan(const cJSON *j, sbuf_t *b)
     const cJSON *mute = cJSON_GetObjectItem(j, "mute");
     if (cJSON_IsNumber(mute)) {
         mesh_net_cfg_t *c = net_cfg(net);
-        if (c == NULL || mute->valueint < 0 || mute->valueint >= c->nchan) {
+        const int place = mute->valueint % MESH_CHANS_MAX;
+        if (c == NULL || mute->valueint < 0 || mute->valueint >= slots(net) * MESH_CHANS_MAX || place >= c->nchan) {
             free(c);
             return fail(b, 400, "Nie ma takiego kanału");
         }
-        c->mute ^= (uint8_t)(1u << mute->valueint);
+        if (mute->valueint >= MESH_CHANS_MAX) {
+            c->mute2 ^= (uint8_t)(1u << place);
+        } else {
+            c->mute ^= (uint8_t)(1u << place);
+        }
         mesh_svc_set_cfg(net, c);
         free(c);
         return done(b);

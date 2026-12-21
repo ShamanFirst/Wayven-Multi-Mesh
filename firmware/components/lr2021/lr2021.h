@@ -8,6 +8,10 @@
 // The raw sample route (opcode 0x0290) is not in Semtech's datasheet. It was found and published by
 // SAMS0N1TE/lr2021-sdr and beala/lr2021-re (both MIT, see THIRD_PARTY.md); it is used
 // only on the ROM version those projects and our board were tested with (1.24).
+// Registers, tuning, the start of the stream and the gain are in lr2021_ctl.c.
+// Up to 0.1.1-rc.1 that part was adapted from lr2021-sdr,
+// Copyright (c) 2026 SAMS0N1TE.
+// The power table s_pa has the values of RadioLib, Copyright (c) 2018 Jan Gromes. Keep the notices.
 #pragma once
 
 #include <stdbool.h>
@@ -89,7 +93,7 @@ void lr2021_bus_stat(lr_bus_stat_t *out, bool reset);
 esp_err_t lr2021_last_error(void);
 // The same, and forgets it: what failed since the last call.
 esp_err_t lr2021_take_error(void);
-// Drive strength (0..3) of the lines the P4 drives: NSS, SCK, MOSI, NRESET.
+// Drive strength (0..3) of the lines the ESP32 drives: NSS, SCK, MOSI, NRESET.
 void lr2021_set_drive(int cap);
 int lr2021_get_drive(void);
 // Gain step in use (1..13) and instantaneous RSSI in half dB below 0 dBm.

@@ -22,11 +22,14 @@ typedef struct { mesh_msg_t m; bool gone; } model_t;
 static model_t *s_model[2]; static uint32_t s_uid[2], s_read[2][8];
 static mesh_node_t s_nodes[2 * MESH_NODES_MAX], s_load[2 * MESH_NODES_MAX];
 static bool direct_of(int c) { return c < 5; }
-static uint32_t key_of(int c) { return direct_of(c) ? 0x1000u + (uint32_t)c : mesh_store_chan_key((uint8_t)(c * 9), c == 5 ? "Public" : c == 6 ? "#test" : "x"); }
+// Conversation 7 is channel 6 once more, heard with Meshtastic's second profile.
+static int chan_of(int c) { return c == 7 ? 6 : c; }
+static uint8_t flags_of(int c) { return c == 7 ? MESH_MSG_PRESET_BITS(4) | MESH_MSG_SECOND : 0; }
+static uint32_t key_of(int c) { return direct_of(c) ? 0x1000u + (uint32_t)c : mesh_store_chan_key((uint8_t)(chan_of(c) * 9), c == 5 ? "Public" : "#test", flags_of(c)); }
 static void make(mesh_msg_t *m, uint32_t uid, int c)
 {
     memset(m, 0, sizeof(*m)); m->uid = uid; m->time = 1700000000 + uid; m->direct = direct_of(c); m->hops = 3; m->snr = -5; m->rssi = -99;
-    if (m->direct) m->peer = key_of(c); else { m->chan = (uint8_t)(c * 9); strcpy(m->chan_name, c == 5 ? "Public" : c == 6 ? "#test" : "x"); }
+    if (m->direct) m->peer = key_of(c); else { m->chan = (uint8_t)(chan_of(c) * 9); m->flags = flags_of(c); strcpy(m->chan_name, c == 5 ? "Public" : "#test"); }
     m->status = uid % 4 == 0 ? MESH_ST_SENT : MESH_ST_RECEIVED; snprintf(m->who, sizeof(m->who), "n%u", uid % 50); snprintf(m->text, sizeof(m->text), "wiadomosc %u %.*s", uid, (int)(uid * 7 % 180), "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghij");
 }
 static void check(void)
@@ -42,7 +45,7 @@ static void check(void)
             for (uint32_t u = s_uid[net]; u >= oldest && u > 0; u--) {
                 model_t *x = &s_model[net][u]; if (x->gone || (x->m.direct ? x->m.peer != key_of(c) || !direct_of(c) : direct_of(c) || mesh_store_conv(&x->m) != key_of(c))) continue;
                 // Near the end that is being erased a message may be gone already; everywhere else none is missing.
-                if (k < n && uids[k] == u) { mesh_msg_t m; assert(mesh_store_msg(net, u, &m)); assert(!strcmp(m.text, x->m.text) && !strcmp(m.who, x->m.who) && m.status == x->m.status && m.time == x->m.time && m.direct == x->m.direct); k++; unread += x->m.status == MESH_ST_RECEIVED && u > s_read[net][c]; }
+                if (k < n && uids[k] == u) { mesh_msg_t m; assert(mesh_store_msg(net, u, &m)); assert(!strcmp(m.text, x->m.text) && !strcmp(m.who, x->m.who) && m.status == x->m.status && m.time == x->m.time && m.direct == x->m.direct && m.flags == x->m.flags); k++; unread += x->m.status == MESH_ST_RECEIVED && u > s_read[net][c]; }
                 else if (u > oldest + 60) { printf("net %d conv %d: %u missing, oldest %u newest %u\n", net, c, u, oldest, s_uid[net]); abort(); }
             }
             assert(k == n); total += n;
@@ -55,6 +58,9 @@ int main(void)
 {
     srand(5); memset(s_m, 0xFF, MSGS); memset(s_n, 0xFF, NODES);
     for (int i = 0; i < 2; i++) s_model[i] = calloc(TOP, sizeof(model_t));
+    assert(key_of(6) != key_of(7) && (key_of(6) & 255) == (key_of(7) & 255));
+    // The key of a channel as older versions made it: the stored conversations are found again.
+    assert(mesh_store_chan_key(8, "LongFast", 0) == mesh_store_chan_key(8, "LongFast", MESH_MSG_PRESET_BITS(4)));
     assert(mesh_store_init()); mesh_store_nodes_load(s_nodes); int starts = 0; long puts = 0;
     for (int step = 0; step < 30000; step++) {
         const int net = rand() % 2, r = rand() % 1000, c = rand() % 8;

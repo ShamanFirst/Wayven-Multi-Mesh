@@ -8,7 +8,7 @@
 
 **Wayven Multi Mesh** pozwala jednocześnie śledzić rozmowy w sieciach [Meshtastic®](https://meshtastic.org/) i [MeshCore](https://meshcore.io/). Łączysz telefon z płytką przez Wi-Fi, otwierasz przeglądarkę i wybierasz, w której sieci chcesz odpowiedzieć. Wiadomości działają bez internetu i bez instalowania aplikacji.
 
-**[0.1.1-rc.1 · Wydanie przedpremierowe](RELEASE.md#polski)** · [Instalacja i kompilacja](INSTALL.md#polski) · [Licencja](LICENSE)
+**[0.1.1-rc.2 · Wydanie przedpremierowe](RELEASE.md#polski)** · [Instalacja i kompilacja](INSTALL.md#polski) · [Licencja](LICENSE)
 
 ## Pierwsze uruchomienie
 
@@ -17,11 +17,22 @@
   <sub>Konfigurator w języku angielskim · 4 kroki · 12 s</sub>
 </p>
 
-Kod możesz czytać, kompilować i zmieniać na własny użytek prywatny i niekomercyjny. Na ESP32-S3-Zero sprawdziliśmy instalację przez USB, start i cztery kroki konfiguratora przez Wi-Fi. Pomiary poniżej dotyczą prototypu 0.1.0.
+Kod możesz czytać, kompilować i zmieniać na własny użytek prywatny i niekomercyjny. Wersja 0.1.1-rc.2 działa na naszej płytce ESP32-S3-Zero i wymieniała wiadomości z innymi urządzeniami w obu sieciach. **Naprawiliśmy w niej odbiór LongFast. Jeśli masz 0.1.1-rc.1, [zaktualizuj program](INSTALL.md#polski).** Próba 12-godzinna i sześć prób opisanych niżej dotyczą prototypu 0.1.0.
 
 ![Sygnały Meshtastic i MeshCore odbiera jeden układ LR2021. ESP32-S3 dekoduje oba strumienie i udostępnia panel przez Wi-Fi.](assets/receiver.svg)
 
-LR2021 odbiera fragment pasma o szerokości 500 kHz. Dwa dekodery na ESP32-S3 analizują te same próbki równolegle. Każda rozmowa pozostaje w swojej sieci. Na czas nadawania radio przerywa odbiór.
+LR2021 odbiera fragment pasma o szerokości 500 kHz. Dekodery na ESP32-S3 analizują te same próbki równolegle. Każda rozmowa pozostaje w swojej sieci. Na czas nadawania radio przerywa odbiór.
+
+## Dwa profile Meshtastic naraz
+
+W Twoim mieście używa się ShortSlow, a przyjezdni mają LongFast? Wybierz w ustawieniach drugi profil i śledź oba, obok MeshCore. Każdy profil ma w czacie własne kanały. Drugi jest nieobowiązkowy.
+
+<p align="center">
+  <a href="assets/two-profiles.webp"><img src="assets/two-profiles.webp" width="88%" alt="Czat z osobnymi listami kanałów dla ShortSlow i LongFast. Rozmowy prywatne mają nazwę swojego profilu."></a><br>
+  <sub>Panel 0.1.1-rc.2 po angielsku, dane przykładowe</sub>
+</p>
+
+[Które pary sprawdziliśmy i z jakim wynikiem →](docs/tests.pl.md)
 
 ## Co słychać w eterze
 
@@ -34,8 +45,9 @@ Podczas 12-godzinnej próby płytka odebrała **3 658 pakietów Meshtastic** i *
 
 *Zrzuty z polskiej wersji panelu prototypu. Kliknij obraz, żeby zobaczyć szczegóły. Panel obsługuje dziewięć języków.*
 
-- **Rozmawiaj prywatnie**, odpowiadaj na wybrane wiadomości i dodawaj reakcje.
+- **Rozmawiaj prywatnie**, odpowiadaj na wybrane wiadomości i dodawaj reakcje. Prywatna wiadomość bez potwierdzenia sama idzie ponownie.
 - **Sprawdzaj odbiór** na podstawie [siły sygnału, stosunku sygnału do szumu i czasu nadawania](assets/signal.webp).
+- **Zajrzyj głębiej** w trybie Nerd: rodzaje pakietów, najaktywniejsi nadawcy, przeskoki, zapas sygnału i kalkulator czasu nadawania.
 - **Zachowaj historię rozmów** po odłączeniu zasilania. Kiedy pamięć się zapełni, najstarsze wpisy ustępują miejsca nowym.
 
 ## Sześć prób, sześć potwierdzeń
@@ -50,7 +62,7 @@ Do próby użyliśmy prototypu i płytki RAK WisBlock RAK4631 z Meshtastic 2.7.2
 
 Połączyliśmy **Waveshare ESP32-S3-Zero**, moduł **Core2021-HF** i antenę 868 MHz. W [opisie sprzętu](docs/hardware.pl.md) znajdziesz dziewięć połączeń oraz wskazówkę, jak odróżnić BOOT od RESET.
 
-Planujemy sprawdzić odbiór pakietów LongFast z eteru, porównać anteny w terenie i potwierdzić na drugim urządzeniu odbiór pozycji udostępnionej z telefonu. Badamy również sporadyczne przerwy w odbiorze.
+Planujemy sprawdzić zasięg w terenie, porównać anteny i potwierdzić na drugim urządzeniu odbiór pozycji udostępnionej z telefonu. Badamy również sporadyczne przerwy w odbiorze.
 
 ## Dołącz do testów
 

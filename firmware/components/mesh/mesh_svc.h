@@ -5,6 +5,10 @@
 // The device is a silent client: it never relays or repeats. It transmits when the user sends
 // something, and, only when switched on in the settings, to acknowledge private messages, to answer
 // questions about itself and to announce itself every few hours. Both networks share one budget of air time.
+//
+// Meshtastic may be received with two profiles at once (mesh_net_cfg_t.preset2). Its channels then
+// exist twice: channel i of the second profile has the number MESH_CHANS_MAX + i everywhere below.
+// Nodes are one list; each remembers the profile it was heard with last, and is written to with that.
 #pragma once
 
 #include <stdbool.h>
@@ -15,7 +19,7 @@
 #include "mt_proto.h"
 
 #define MESH_KEEP_MAX    40         // newest messages per network kept in RAM; the log has them all
-#define MESH_NODES_MAX   384        // per network; MeshCore repeaters alone filled 128 in a day (2026-12-13)
+#define MESH_NODES_MAX   384        // per network; MeshCore repeaters alone can fill 128 in a day
 #define MESH_CHANS_MAX   8
 #define MESH_TEXT_MAX    240
 #define MESH_AIR_LIMIT_MS 324000    // of air time in an hour: 9 % (10 % are allowed in 869.4-869.65 MHz)
@@ -31,6 +35,13 @@ typedef enum {
 } mesh_status_t;
 
 #define MESH_MSG_REACTION 1    // Meshtastic: the text is an emoji put on the message `reply`
+// Meshtastic: the profile the message came or went with, as its number + 1; 0 in messages from
+// before 0.1.1, when it was not kept.
+#define MESH_MSG_PRESET(flags) (((flags) >> 1) & 7)
+#define MESH_MSG_PRESET_BITS(preset) (((preset) + 1) << 1)
+// A channel with a name of its own, heard with the second profile: a conversation apart from that of
+// the same channel with the first one.
+#define MESH_MSG_SECOND   16
 
 typedef struct {
     uint32_t uid;               // counts up per network, 0 = none
@@ -85,7 +96,7 @@ typedef struct {
     uint8_t hops;               // 255 unknown
     uint8_t path_len;           // MeshCore, as in the packets
     uint8_t path[24];
-    // Since 0.10.7; zero in nodes stored before (mesh_store reads the shorter entries too).
+    // Zero in nodes stored by older versions (mesh_store reads the shorter entries too).
     uint8_t info;               // MESH_INFO_*
     int16_t alt_m;
     uint8_t pos_bits;           // Meshtastic: precision of the position, 32 exact, 0 unknown
@@ -103,7 +114,7 @@ typedef struct {
     uint8_t humid;              // %
     uint8_t user;               // MESH_USER_*: set here, not by the network
     uint8_t relay;              // Meshtastic: last byte of the node we heard its latest packet from
-    uint8_t spare;
+    uint8_t preset;             // Meshtastic: profile it was heard with last, number + 1, 0 unknown
 } mesh_node_t;
 
 #define MESH_USER_FAV    1      // a favourite: first in the lists, never pushed out
@@ -129,6 +140,9 @@ typedef struct {
     uint8_t announce_h;         // announce ourselves every so many hours, 0 = only by hand
     bool answer;                // Meshtastic: answer when asked who we are, or for a trace
     uint8_t mute;               // bit per channel: its messages make no note
+    // Since 0.1.1, stored apart: an older program still reads the part above.
+    uint8_t preset2;            // Meshtastic: second profile received at the same time, number + 1, 0 none
+    uint8_t mute2;              // like mute, for the channels of the second profile
 } mesh_net_cfg_t;
 
 typedef enum {
@@ -146,10 +160,10 @@ typedef enum {
 
 typedef struct {
     bool radio;                 // radio found and receiving
-    uint32_t packets[MESH_NETS];        // good packets since start-up
-    uint32_t bad[MESH_NETS];            // wrong checksum
+    uint32_t packets[MESH_RXS];         // good packets since start-up
+    uint32_t bad[MESH_RXS];             // wrong checksum
     uint32_t sent[MESH_NETS];
-    uint32_t last_heard[MESH_NETS];     // seconds ago, UINT32_MAX never
+    uint32_t last_heard[MESH_RXS];      // seconds ago, UINT32_MAX never
     uint32_t air_ms;            // used in the last hour, both networks
     int nodes[MESH_NETS];
     int unread[MESH_NETS];      // messages not read yet
@@ -158,7 +172,7 @@ typedef struct {
     int32_t crystal_ppb;
 } mesh_svc_stat_t;
 
-// What one network's reception shows, for the reception status card.
+// What one receiver's reception shows, for the reception status card.
 typedef struct {
     uint32_t senders;           // different senders heard in the last hour (MeshCore: by the first
                                 // byte of their key, or the name in a group message)
@@ -178,10 +192,10 @@ bool mesh_svc_start(void);
 bool mesh_svc_ready(void);
 bool mesh_svc_radio_ok(void);
 void mesh_svc_get(mesh_svc_stat_t *out);
-void mesh_svc_rx(mesh_net_t net, mesh_svc_rx_t *out);
+void mesh_svc_rx(mesh_rx_t rx, mesh_svc_rx_t *out);
 // Air time in ms of a message with this many bytes of text, as sending books it: both networks
 // hear nothing for at least that long.
-uint32_t mesh_svc_air_ms(mesh_net_t net, size_t text_len);
+uint32_t mesh_svc_air_ms(mesh_rx_t rx, size_t text_len);
 // Goes up with every change of messages, nodes or settings.
 uint32_t mesh_svc_version(void);
 uint32_t mesh_svc_msg_version(void);
@@ -216,7 +230,8 @@ mesh_tx_t mesh_svc_announce(mesh_net_t net);
 // How the last transmission ended, for a note: true once per transmission that failed.
 bool mesh_svc_take_error(mesh_tx_t *out);
 const char *mesh_svc_tx_text(mesh_tx_t err);
-size_t mesh_svc_text_max(mesh_net_t net);
+// Longest text in bytes; slot: place of Meshtastic's profile.
+size_t mesh_svc_text_max(mesh_net_t net, int slot);
 
 void mesh_svc_cfg(mesh_net_t net, mesh_net_cfg_t *out);
 void mesh_svc_set_cfg(mesh_net_t net, const mesh_net_cfg_t *cfg);
@@ -225,6 +240,11 @@ const char *mesh_svc_chan_name(mesh_net_t net, int chan);
 uint8_t mesh_svc_chan_hash(mesh_net_t net, int chan);
 // Adds a channel. key: base64, hex or empty (MeshCore "#name" makes its own). False when it is not valid.
 bool mesh_svc_add_chan(mesh_net_t net, const char *name, const char *key);
+// Number of the channel a message belongs to, -1 when it is not set up now.
+int mesh_svc_msg_chan(mesh_net_t net, const mesh_msg_t *m);
+// The profile (number, -1 none) in place 0 or 1, and the place a node is written to with.
+int mesh_svc_slot_preset(int slot);
+int mesh_svc_node_slot(const mesh_node_t *n);
 int mesh_svc_preset_count(void);
 const char *mesh_svc_preset(int i, lr_lora_cfg_t *cfg);
 // Our own address as the network shows it: "!1a2b3c4d" or the start of the public key.
@@ -266,6 +286,7 @@ typedef struct {
     uint8_t tx;                 // ours
     uint8_t cr;
     uint8_t state;              // mesh_pk_state_t; OTHER: private, between others
+    uint8_t sf;
     int16_t port;               // Meshtastic: port of a packet that could be opened, -1 unknown
     uint8_t len;
     uint8_t data[255];
@@ -279,16 +300,16 @@ uint32_t mesh_svc_packet_last(void);
 #define MESH_HIST_STEPS 144
 #define MESH_HIST_STEP_S 600
 typedef struct {
-    uint16_t good[MESH_NETS];
-    uint16_t bad[MESH_NETS];
-    uint32_t air_ms[MESH_NETS]; // others on the air, as far as we heard them
+    uint16_t good[MESH_RXS];
+    uint16_t bad[MESH_RXS];
+    uint32_t air_ms[MESH_RXS];  // others on the air, as far as we heard them
     uint32_t tx_ms;
     int16_t noise_half_dbm;     // quietest level seen, 0 none
 } mesh_hist_t;
 // Oldest first; the last one is still running. Returns how many.
 int mesh_svc_history(mesh_hist_t *out, int max);
 
-// How well a network is heard now: the strongest readable packet of the last MESH_SIGNAL_MIN minutes
+// How well a receiver hears now: the strongest readable packet of the last MESH_SIGNAL_MIN minutes
 // and the newest one. Every packet counts, whoever sent it last: that is the signal our antenna got.
 #define MESH_SIGNAL_MIN 15
 typedef struct {
@@ -298,7 +319,7 @@ typedef struct {
     int8_t last_snr;
     int16_t last_rssi;
 } mesh_signal_t;
-void mesh_svc_signal(mesh_net_t net, mesh_signal_t *out);
+void mesh_svc_signal(mesh_rx_t rx, mesh_signal_t *out);
 
 // Our keys, for a backup or a move: 32 bytes each, and the Meshtastic node number.
 typedef struct {
@@ -318,6 +339,9 @@ void mesh_svc_wipe(void);
 // What the service asks the rest of the device (main/).
 const char *mesh_host_country(void);
 bool mesh_host_position(double *lat, double *lon);
+// The owner typed the position in, it did not come from a phone: only then another node that asks
+// for it gets an answer.
+bool mesh_host_position_typed(void);
 // How exactly the position goes out (Meshtastic's precision bits, 32 exact) and how often it does so
 // by itself on Meshtastic's main channel, 0 never.
 int mesh_host_precision(void);
