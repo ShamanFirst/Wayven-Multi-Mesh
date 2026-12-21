@@ -13,7 +13,7 @@
 <h1 align="center">Two mesh networks. One radio.</h1>
 
 <p align="center">
-  <strong>Wayven Multi Mesh</strong> receives <a href="https://meshtastic.org/">Meshtastic®</a> and <a href="https://meshcore.io/">MeshCore</a> messages at the same time.<br>
+  <strong>Wayven Multi Mesh</strong> (MultiMesh) receives <a href="https://meshtastic.org/">Meshtastic®</a> and <a href="https://meshcore.io/">MeshCore</a> messages at the same time.<br>
   Connect over Wi-Fi and chat in your phone’s browser. No app or internet connection required.
 </p>
 

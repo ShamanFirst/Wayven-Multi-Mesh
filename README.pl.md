@@ -13,7 +13,7 @@
 <h1 align="center">Dwie sieci mesh. Jedno radio.</h1>
 
 <p align="center">
-  <strong>Wayven Multi Mesh</strong> odbiera jednocześnie wiadomości z sieci <a href="https://meshtastic.org/">Meshtastic®</a> i <a href="https://meshcore.io/">MeshCore</a>.<br>
+  <strong>Wayven Multi Mesh</strong> (w skrócie MultiMesh) odbiera jednocześnie wiadomości z <a href="https://meshtastic.org/">Meshtastic®</a> i <a href="https://meshcore.io/">MeshCore</a>.<br>
   Połącz telefon z płytką przez Wi-Fi. Czat działa w przeglądarce, bez internetu i instalowania aplikacji.
 </p>
 
