@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="52" viewBox="-6 0 240 52" role="img" aria-labelledby="title">
+  <title id="title">Patronite</title>
+  <!-- Patronite mark from https://patronite.pl/about-it, as used on multimesh.info -->
+  <defs>
+        <linearGradient x1="12.338775%" y1="50%" x2="87.6620052%" y2="49.9997191%" id="linearGradient-1">
+            <stop stop-color="#F15A29" offset="0%"></stop>
+            <stop stop-color="#ED1C24" offset="100%"></stop>
+        </linearGradient>
+        <linearGradient x1="0%" y1="50%" x2="99.9980377%" y2="50%" id="linearGradient-2">
+            <stop stop-color="#ED1C24" offset="0%"></stop>
+            <stop stop-color="#F15A29" offset="100%"></stop>
+        </linearGradient>
+        <linearGradient x1="1.11984496%" y1="50.0005925%" x2="98.8799207%" y2="50.000383%" id="linearGradient-3">
+            <stop stop-color="#F15A29" offset="0%"></stop>
+            <stop stop-color="#ED1C24" offset="100%"></stop>
+        </linearGradient>
+        <linearGradient x1="-0.000292611558%" y1="49.9987735%" x2="99.9989759%" y2="49.9987735%" id="linearGradient-4">
+            <stop stop-color="#F15A29" offset="0%"></stop>
+            <stop stop-color="#ED1C24" offset="100%"></stop>
+        </linearGradient>
+        <linearGradient x1="66.8351839%" y1="102.519174%" x2="46.8469625%" y2="-4.89928356%" id="linearGradient-5">
+            <stop stop-color="#F15A29" offset="0%"></stop>
+            <stop stop-color="#ED1C24" offset="100%"></stop>
+        </linearGradient>
+        <linearGradient x1="47.9409075%" y1="73.0669733%" x2="50.0457123%" y2="25.5347161%" id="linearGradient-6">
+            <stop stop-color="#F15A29" offset="0%"></stop>
+            <stop stop-color="#ED1C24" offset="100%"></stop>
+        </linearGradient>
+    </defs>
+  <rect x=".5" y=".5" width="227" height="51" rx="9" fill="#1C1C1C" stroke="#697582"/>
+  <g fill="none" fill-rule="evenodd">
+    <g id="patronite-mini-SVG-02" transform="translate(18, 11) scale(.91)">
+        <g transform="translate(14.633885, 12.132808) scale(-1, 1) rotate(150.000322) translate(-14.633885, -12.132808) translate(6.533717, 2.799667)" fill="url(#linearGradient-1)">
+            <polygon points="11.9467485 7.13818173 15.5547467 4.44550177 16.2003355 -3.71088099e-15 14.215538 13.664753 13.6513295 14.0859169 0.455981168 18.6662834 -3.71088099e-15 16.0547739"></polygon>
+        </g>
+        <g transform="translate(21.342399, 17.852353) scale(-1, 1) rotate(-90.000000) translate(-21.342399, -17.852353) translate(14.929087, 13.492216)" fill="url(#linearGradient-2)">
+            <path d="M4.34398728,6.97017938 L0.162550825,8.63721675 L4.34398728,6.97017938 Z M12.8266234,3.60674063 L0,8.72027498 L3.62310059,0.324472421 L4.43648394,-7.42176199e-15 L12.8266234,3.60674063 Z" id="Shape"></path>
+        </g>
+        <g transform="translate(14.489872, 24.575589) scale(-1, 1) rotate(-29.999855) translate(-14.489872, -24.575589) translate(5.739286, 15.725375)" fill="url(#linearGradient-3)">
+            <polygon points="6.74575695 7.34478319 9.4388581 10.9523642 13.8935914 11.5992118 17.5011724 8.90632042 12.4239216 17.7004283 5.88413238 16.7509214 7.42176199e-15 8.86793744 1.28761277 9.27720248e-16 6.74701541 7.33555449"></polygon>
+        </g>
+        <g transform="translate(4.275401, 23.235408) scale(-1, 1) rotate(-90.000000) translate(-4.275401, -23.235408) translate(-2.892566, 18.960006)" fill="url(#linearGradient-4)">
+            <polygon points="14.3359341 0 10.4397481 8.4677444 10.2323123 8.55080263 1.1955351 4.6655233 0 1.66724711 10.1544976 1.66724711"></polygon>
+        </g>
+        <g transform="translate(6.384821, 17.126722) scale(-1, 1) rotate(-19.800308) translate(-6.384821, -17.126722) translate(1.416638, 12.322768)" fill="url(#linearGradient-5)">
+            <polygon points="0 0 9.61147353 0 9.93636545 9.6079079 3.28918991 3.0735741"></polygon>
+        </g>
+        <g transform="translate(9.236270, 11.124434) scale(-1, 1) rotate(-66.735460) translate(-9.236270, -11.124434) translate(1.782528, 6.022225)" fill="url(#linearGradient-6)">
+            <polygon points="0 0 14.9074836 0 9.74612791 10.2044164 3.18305975 3.18243052"></polygon>
+        </g>
+    </g>
+  </g>
+  <text x="118" y="32" fill="#FFFFFF" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-weight="700" font-size="17">Patronite</text>
+  <path d="M198 31.5l11-11m-10 0h10v10" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

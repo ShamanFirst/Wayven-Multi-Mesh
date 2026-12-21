@@ -1,79 +1,111 @@
-![Wayven Multi Mesh — nocna panorama Karpat z połączeniami radiowymi](assets/wayven-multi-mesh.webp)
+[![Wayven Multi Mesh — nocna panorama Karpat z połączeniami radiowymi](assets/wayven-multi-mesh.webp)](https://multimesh.info/pl/)
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>Polski</strong> · <a href="#pierwsze-uruchomienie">Zobacz konfigurator</a> · <a href="docs/hardware.pl.md">Sprzęt</a> · <a href="docs/tests.pl.md">Pomiary</a>
+  <a href="README.md">English</a> · <strong>Polski</strong>
+  &nbsp; | &nbsp;
+  <a href="https://multimesh.info/pl/">Strona projektu</a> &emsp;
+  <a href="#pierwsze-uruchomienie">Instalacja</a> ·
+  <a href="docs/hardware.pl.md">Sprzęt</a> ·
+  <a href="docs/tests.pl.md">Pomiary</a>
+  <a href="#wesprzyj-wayven-multi-mesh"><strong>♡ Wesprzyj</strong></a>
 </p>
 
-# Dwie sieci mesh. Jedno radio.
+<h1 align="center">Dwie sieci mesh. Jedno radio.</h1>
 
-**Wayven Multi Mesh** pozwala jednocześnie śledzić rozmowy w sieciach [Meshtastic®](https://meshtastic.org/) i [MeshCore](https://meshcore.io/). Łączysz telefon z płytką przez Wi-Fi, otwierasz przeglądarkę i wybierasz, w której sieci chcesz odpowiedzieć. Wiadomości działają bez internetu i bez instalowania aplikacji.
+<p align="center">
+  <strong>Wayven Multi Mesh</strong> odbiera jednocześnie wiadomości z sieci <a href="https://meshtastic.org/">Meshtastic®</a> i <a href="https://meshcore.io/">MeshCore</a>.<br>
+  Połącz telefon z płytką przez Wi-Fi. Czat działa w przeglądarce, bez internetu i instalowania aplikacji.
+</p>
 
-**[0.1.1-rc.2 · Wydanie przedpremierowe](RELEASE.md#polski)** · [Instalacja i kompilacja](INSTALL.md#polski) · [Licencja](LICENSE)
+<p align="center">
+  <a href="https://github.com/ShamanFirst/Wayven-Multi-Mesh/releases/tag/v0.1.1-rc.2"><strong>↓ Pobierz v0.1.1-rc.2</strong></a>
+  · Wersja testowa &emsp; <a href="RELEASE.md#polski">Co nowego?</a> · <a href="LICENSE">Licencja</a>
+</p>
+
+<p align="center">
+  <a href="assets/two-profiles.webp"><img src="assets/two-profiles.webp" width="680" alt="Panel czatu z osobnymi listami kanałów ShortSlow i LongFast oraz zakładką MeshCore"></a><br>
+  <sub>ShortSlow i LongFast w jednym oknie · Przykładowe rozmowy · Panel w 9 językach</sub>
+</p>
 
 ## Pierwsze uruchomienie
 
-<p align="center">
-  <a href="assets/first-start-en.gif"><img src="assets/first-start-en.gif" width="520" alt="Wybierz nazwę, wskaż kraj, ustaw hasło Wi-Fi i zapisz ustawienia."></a><br>
-  <sub>Konfigurator w języku angielskim · 4 kroki · 12 s</sub>
-</p>
+> **Masz wersję 0.1.1-rc.1?** [Zaktualizuj ją z pliku w panelu](INSTALL.md#polski). Wersja 0.1.1-rc.2 przywraca odbiór LongFast.
 
-Kod możesz czytać, kompilować i zmieniać na własny użytek prywatny i niekomercyjny. Wersja 0.1.1-rc.2 działa na naszej płytce ESP32-S3-Zero i wymieniała wiadomości z innymi urządzeniami w obu sieciach. **Naprawiliśmy w niej odbiór LongFast. Jeśli masz 0.1.1-rc.1, [zaktualizuj program](INSTALL.md#polski).** Próba 12-godzinna i sześć prób opisanych niżej dotyczą prototypu 0.1.0.
+1. **Sprawdź sprzęt.** Potrzebujesz płytki **Waveshare ESP32-S3-Zero** (4 MB flash, 2 MB quad PSRAM) z modułem **Core2021-HF** (LR2021, ROM 1.24). Odłącz zasilanie i sprawdź [połączenia oraz antenę](docs/hardware.pl.md).
+2. **Wgraj firmware.** Zrób kopię danych i przeczytaj [instrukcję instalacji](INSTALL.md#polski). Na komputerze otwórz [instalator USB](https://multimesh.info/pl/flasher.html) lub [skompiluj kod źródłowy](INSTALL.md#from-source--ze-źródeł).
+3. **Połącz telefon.** W zaufanym miejscu dołącz do otwartej sieci Wi-Fi `Wayven Multi Mesh XXXX` i otwórz `http://192.168.4.1`. Od razu ustaw hasło Wi-Fi i PIN panelu. Przed nadawaniem wybierz właściwy kraj.
 
-![Sygnały Meshtastic i MeshCore odbiera jeden układ LR2021. ESP32-S3 dekoduje oba strumienie i udostępnia panel przez Wi-Fi.](assets/receiver.svg)
-
-LR2021 odbiera fragment pasma o szerokości 500 kHz. Dekodery na ESP32-S3 analizują te same próbki równolegle. Każda rozmowa pozostaje w swojej sieci. Na czas nadawania radio przerywa odbiór.
-
-## Dwa profile Meshtastic naraz
-
-W Twoim mieście używa się ShortSlow, a przyjezdni mają LongFast? Wybierz w ustawieniach drugi profil i śledź oba, obok MeshCore. Każdy profil ma w czacie własne kanały. Drugi jest nieobowiązkowy.
+<details>
+<summary><strong>Zobacz 4 kroki konfiguracji</strong> · 12 s, po angielsku</summary>
 
 <p align="center">
-  <a href="assets/two-profiles.webp"><img src="assets/two-profiles.webp" width="88%" alt="Czat z osobnymi listami kanałów dla ShortSlow i LongFast. Rozmowy prywatne mają nazwę swojego profilu."></a><br>
-  <sub>Panel 0.1.1-rc.2 po angielsku, dane przykładowe</sub>
+  <img src="assets/first-start-en.gif" width="360" alt="Wybór nazwy i kraju, ustawienie hasła Wi-Fi i zapis konfiguracji">
 </p>
 
-[Które pary sprawdziliśmy i z jakim wynikiem →](docs/tests.pl.md)
+</details>
 
-## Co słychać w eterze
+## Jak działa jedno radio w dwóch sieciach?
 
-Podczas 12-godzinnej próby płytka odebrała **3 658 pakietów Meshtastic** i **1 761 pakietów MeshCore**. Na wykresie ruchu widać, kiedy każda z sieci była aktywna. Na wykresie wodospadowym można odczytać, na których częstotliwościach pojawiały się sygnały.
+Układ LR2021 odbiera fragment pasma o szerokości 500 kHz. ESP32-S3 analizuje te same próbki równolegle dla obu sieci. **Wayven nie przekazuje wiadomości między sieciami.** Gdy radio nadaje, na chwilę przerywa odbiór.
+
+![Sygnały Meshtastic i MeshCore trafiają do jednego odbiornika LR2021. ESP32-S3 udostępnia panel przez Wi-Fi.](assets/receiver.svg)
+
+- **Dwa profile Meshtastic.** Możesz śledzić lokalną grupę na ShortSlow i znajomych w trasie na LongFast. Każdy profil ma własną listę kanałów. MeshCore działa równolegle.
+- **Prywatne rozmowy.** Odpowiadaj na wiadomości i dodawaj reakcje. Jeśli zabraknie potwierdzenia, płytka ponowi wysyłkę. Historia rozmów przetrwa odłączenie zasilania.
+- **Podgląd sygnału.** Sprawdź [siłę sygnału i stosunek sygnału do szumu](assets/signal.webp). W trybie Nerd zobaczysz też liczbę przeskoków, typy pakietów i kalkulator czasu nadawania.
+
+<details>
+<summary><strong>Ruch w obu sieciach i widmo radiowe</strong> · zrzuty z polskiego panelu</summary>
+
+Na wykresie ruchu widać, kiedy każda z sieci była aktywna. Wykres wodospadowy pokazuje, na których częstotliwościach pojawiały się sygnały.
 
 <p align="center">
-  <a href="assets/traffic.jpg"><img src="assets/traffic.jpg" width="69%" alt="Liczba pakietów, zajętość eteru i poziom szumu w obu sieciach"></a>
-  <a href="assets/spectrum.webp"><img src="assets/spectrum.webp" width="25%" alt="Widmo z zaznaczonymi kanałami oraz wykres wodospadowy"></a>
+  <a href="assets/traffic.jpg"><img src="assets/traffic.jpg" width="69%" alt="Ruch w obu sieciach, zajętość pasma i poziom szumu"></a>
+  <a href="assets/spectrum.webp"><img src="assets/spectrum.webp" width="25%" alt="Widmo z zaznaczonymi kanałami i wykres wodospadowy"></a>
 </p>
 
-*Zrzuty z polskiej wersji panelu prototypu. Kliknij obraz, żeby zobaczyć szczegóły. Panel obsługuje dziewięć języków.*
+</details>
 
-- **Rozmawiaj prywatnie**, odpowiadaj na wybrane wiadomości i dodawaj reakcje. Prywatna wiadomość bez potwierdzenia sama idzie ponownie.
-- **Sprawdzaj odbiór** na podstawie [siły sygnału, stosunku sygnału do szumu i czasu nadawania](assets/signal.webp).
-- **Zajrzyj głębiej** w trybie Nerd: rodzaje pakietów, najaktywniejsi nadawcy, przeskoki, zapas sygnału i kalkulator czasu nadawania.
-- **Zachowaj historię rozmów** po odłączeniu zasilania. Kiedy pamięć się zapełni, najstarsze wpisy ustępują miejsca nowym.
+## Wyniki testów
 
-## Sześć prób, sześć potwierdzeń
+W testach wersji **0.1.1-rc.2** wymienialiśmy wiadomości prywatne z pobliskim węzłem RAK4631 we wszystkich pięciu profilach Meshtastic. W sieci MeshCore dwa prototypy potwierdziły odbiór wiadomości w obu kierunkach.
 
-Do próby użyliśmy prototypu i płytki RAK WisBlock RAK4631 z Meshtastic 2.7.26. Otrzymaliśmy potwierdzenia wszystkich sześciu szyfrowanych wiadomości i reakcji. Każda pojawiła się w historii Wayven Multi Mesh dokładnie raz.
+| Próba w sieci Meshtastic | Dostarczono |
+| --- | ---: |
+| ShortSlow · 190 bajtów | **50 z 50** |
+| LongFast · 110 bajtów · 22 dBm · jedna próba | **21 z 25** |
+| LongFast · 110 bajtów · 22 dBm · automatyczne ponawianie | **8 z 8** |
 
-![Czasy do potwierdzenia przez USB. Do RAK4631 kolejno 886, 1170 i 1612 ms, w drugą stronę 813, 831 i 954 ms.](assets/ack.svg)
+W LongFast możesz wysłać do **110 bajtów** tekstu. Przy dużym ruchu jednoczesny odbiór MediumSlow i LongFast może prowadzić do utraty pakietów. Zasięg w terenie wciąż wymaga pomiarów. W sytuacji alarmowej nie polegaj na prototypie.
 
-**Mediana dla sześciu prób wyniosła 920 ms.** Pomiar obejmuje odczyt przez USB. Urządzenia pracowały w profilu ShortSlow i znajdowały się blisko siebie. [Zobacz wyniki sześciu prób, testy zapisu i otwarte pytania →](docs/tests.pl.md)
+<details>
+<summary><strong>Wcześniejsze pomiary</strong> · 12 godzin odbioru i 6 potwierdzeń w wersji 0.1.0</summary>
 
-## Z czego składa się prototyp
+W ciągu 12 godzin prototyp odebrał **3 658 pakietów Meshtastic** i **1 761 pakietów MeshCore**. Liczniki obejmują też ruch poza czatem.
 
-Połączyliśmy **Waveshare ESP32-S3-Zero**, moduł **Core2021-HF** i antenę 868 MHz. W [opisie sprzętu](docs/hardware.pl.md) znajdziesz dziewięć połączeń oraz wskazówkę, jak odróżnić BOOT od RESET.
+W osobnej próbie z bliska wszystkie sześć szyfrowanych wiadomości i reakcji w profilu ShortSlow dotarło z potwierdzeniem. Każda pojawiła się w historii raz. Mediana czasu do potwierdzenia wyniosła **920 ms** razem z odczytem przez USB.
 
-Planujemy sprawdzić zasięg w terenie, porównać anteny i potwierdzić na drugim urządzeniu odbiór pozycji udostępnionej z telefonu. Badamy również sporadyczne przerwy w odbiorze.
+![Czasy do potwierdzenia. Do RAK4631 kolejno 886, 1170 i 1612 ms, w drugą stronę 813, 831 i 954 ms.](assets/ack.svg)
 
-## Dołącz do testów
+</details>
 
-Znasz dobre miejsce do porównania zasięgu? Opisz teren i sprzęt, z którym możesz przyjechać. Wystarczy informacja w rodzaju „dwa zalesione grzbiety oddalone o 3 km”. Zachowaj dla siebie dokładne współrzędne i identyfikatory węzłów.
+[Pełne wyniki, testy zapisu i otwarte pytania →](docs/tests.pl.md)
 
-**[Zaproponuj test](mailto:kontakt@multimesh.pl)** · **[Postaw nam kawę](https://buymeacoffee.com/wayvenmultimesh)** · **[Zgłoś poufnie problem z bezpieczeństwem](SECURITY.md#polski)**
+## Wesprzyj Wayven Multi Mesh
 
-Wsparcie pomaga nam porównywać moduły radiowe i anteny na tych samych trasach. Błędy i pomysły możesz opisać w zakładce Issues.
+Pomóż nam kupić anteny i moduły radiowe. Dzięki nim porównamy zasięg obu sieci na tych samych trasach.
+
+<p align="center">
+  <a href="https://buymeacoffee.com/wayvenmultimesh"><img src="assets/buy-me-a-coffee.svg" width="240" alt="Postaw nam kawę przez Buy Me a Coffee"></a>
+  <a href="https://patronite.pl/about-it"><img src="assets/patronite.svg" width="240" alt="Wspieraj projekt na Patronite"></a>
+</p>
+
+**Znasz dobrą trasę do testów?** [Napisz do nas](mailto:kontakt@multimesh.pl). Wystarczy krótki opis terenu i sprzętu, np. „dwa zalesione grzbiety oddalone o 3 km, dwie anteny 868 MHz”. Pomiń dokładne współrzędne i identyfikatory węzłów.
+
+[Zgłoś błąd](https://github.com/ShamanFirst/Wayven-Multi-Mesh/issues/new?template=01-feedback.yml) · [Podziel się pomysłem](https://github.com/ShamanFirst/Wayven-Multi-Mesh/issues/new?template=02-idea.yml) · [Zgłoś poufnie problem z bezpieczeństwem](SECURITY.md#polski)
 
 ---
 
-Wayven Multi Mesh jest niezależnym projektem. Nie jest powiązany z zespołami Meshtastic ani MeshCore. [Meshtastic® jest zarejestrowanym znakiem towarowym Meshtastic LLC](https://meshtastic.org/docs/legal/licensing-and-trademark/).
+Kod możesz kompilować i zmieniać na [prywatny, niekomercyjny użytek](LICENSE). [Licencje komponentów](THIRD_PARTY.md) · [Noty autorów](NOTICES.txt)
 
-**Wayven Multi Mesh** · powered by [about_IT](https://about-it.pl/) 2026
+Wayven Multi Mesh to niezależny projekt [about_IT](https://about-it.pl/), bez powiązań z zespołami Meshtastic i MeshCore. [Meshtastic® jest zarejestrowanym znakiem towarowym Meshtastic LLC](https://meshtastic.org/docs/legal/licensing-and-trademark/).
