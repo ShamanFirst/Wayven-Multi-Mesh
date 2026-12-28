@@ -4,6 +4,7 @@
 #include <sys/time.h>
 #include <time.h>
 
+#include "ble.h"
 #include "dev_cfg.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
@@ -26,11 +27,12 @@ static const char *TAG = "net";
 
 static esp_netif_t *s_sta_if, *s_ap_if;
 static volatile net_sta_t s_sta;
-static volatile bool s_ap, s_on, s_apply, s_rescue, s_wake, s_release, s_time_net, s_scanning;
+static volatile bool s_ap, s_on, s_apply, s_rescue, s_wake, s_release, s_time_net, s_scanning, s_stay;
 static volatile uint8_t s_reason;
 static int64_t s_since_us;          // of the state of joining
 static volatile int64_t s_used_us;
 static int64_t s_up_us;
+static int64_t s_open_us;           // our own network is still open for the first setup, since then; 0 no
 static SemaphoreHandle_t s_scan_lock;
 
 static const char *reason_text(uint8_t r)
@@ -96,12 +98,28 @@ static void set_ap(bool on, bool open)
         if (key) {
             strlcpy((char *)w.ap.password, c->ap_pass, sizeof(w.ap.password));
         }
-        w.ap.authmode = key ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+        // Phones that know WPA3 use it, the others WPA2. Both with AES only.
+        w.ap.authmode = key ? WIFI_AUTH_WPA2_WPA3_PSK : WIFI_AUTH_OPEN;
+        if (key) {
+            w.ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;
+            w.ap.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+        }
         free(c);
         esp_wifi_set_mode(s_sta == NET_STA_OFF ? WIFI_MODE_AP : WIFI_MODE_APSTA);
-        const esp_err_t err = esp_wifi_set_config(WIFI_IF_AP, &w);
+        esp_err_t err = esp_wifi_set_config(WIFI_IF_AP, &w);
+        if (err != ESP_OK && key) {
+            // WPA3 needs a task of its own, 6 kB of internal memory. Without it WPA2 has to do.
+            ESP_LOGE(TAG, "own network without WPA3: %s", esp_err_to_name(err));
+            w.ap.authmode = WIFI_AUTH_WPA2_PSK;
+            err = esp_wifi_set_config(WIFI_IF_AP, &w);
+        }
+        memset(&w, 0, sizeof(w));
         if (err != ESP_OK) {
+            // What is on the air now is not what the settings say, it may even be open: off with it, then again.
             ESP_LOGE(TAG, "own network: %s", esp_err_to_name(err));
+            on = false;
+            s_apply = true;
+            esp_wifi_set_mode(WIFI_MODE_STA);
         }
     } else {
         esp_wifi_set_mode(WIFI_MODE_STA);
@@ -129,6 +147,12 @@ static void join(void)
     esp_wifi_connect();
 }
 
+static int clients(void)
+{
+    wifi_sta_list_t l = {0};
+    return s_ap && esp_wifi_ap_get_sta_list(&l) == ESP_OK ? l.num : 0;
+}
+
 // Brings Wi-Fi to what the settings say.
 static void apply(bool first)
 {
@@ -144,7 +168,13 @@ static void apply(bool first)
         if (first) {
             set_ap(false, false);
         } else {
-            set_ap(true, false);
+            // Another try with another network belongs to the same setup.
+            s_open_us = (s_stay || s_open_us != 0) && clients() > 0 ? esp_timer_get_time() : 0;
+            if (s_open_us != 0) {
+                esp_wifi_set_mode(WIFI_MODE_APSTA);     // as it is: setting it again would throw everybody out
+            } else {
+                set_ap(true, false);
+            }
         }
     } else {
         set_ap(true, false);
@@ -153,20 +183,40 @@ static void apply(bool first)
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_start());
         s_on = true;
     }
+    s_stay = false;
     if (want) {
         join();
     }
 }
 
-static int clients(void)
+static void wifi_stop(void)
 {
-    wifi_sta_list_t l = {0};
-    return s_ap && esp_wifi_ap_get_sta_list(&l) == ESP_OK ? l.num : 0;
+    s_sta = NET_STA_OFF;
+    esp_wifi_disconnect();
+    esp_wifi_stop();
+    s_on = false;
+    s_ap = false;
+    names_set_ap(false, 0);
+}
+
+// Switched off in the settings. Only while Bluetooth works: the device must never be out of reach.
+static bool unwanted(void)
+{
+    dev_cfg_t *c = heap_caps_malloc(sizeof(*c), MALLOC_CAP_SPIRAM);
+    dev_cfg_get(c);
+    const bool off = c->wifi_off;
+    free(c);
+    return off && ble_runs();
 }
 
 static void net_task(void *arg)
 {
-    apply(true);
+    bool kept_off = unwanted();
+    if (kept_off) {
+        ESP_LOGW(TAG, "Wi-Fi stays off, as set");
+    } else {
+        apply(true);
+    }
     const esp_sntp_config_t sc = {
         .smooth_sync = false, .server_from_dhcp = false, .wait_for_sync = false, .start = true, .sync_cb = on_time,
         .renew_servers_after_new_IP = false, .ip_event_to_renew = IP_EVENT_STA_GOT_IP, .index_of_first_server = 0,
@@ -187,14 +237,33 @@ static void net_task(void *arg)
             c->ap_pass[0] = '\0';
             c->pin[0] = '\0';
             c->join = false;
+            c->wifi_off = false;
             dev_cfg_set(c);
             free(c);
+            s_open_us = 0;
+            s_stay = false;
             s_apply = s_on;
         }
-        if (s_wake && !s_on) {
-            apply(true);
-            s_used_us = now;
+        if (unwanted()) {
+            if (s_on) {
+                vTaskDelay(pdMS_TO_TICKS(700));     // the answer to the page goes out first
+                ESP_LOGW(TAG, "Wi-Fi switched off in the settings");
+                wifi_stop();
+            }
+            kept_off = true;
+            s_wake = false;
+            s_apply = false;
+            continue;
         }
+        if ((s_wake || kept_off || !ble_runs()) && !s_on) {     // asleep too, it comes back when Bluetooth goes
+            apply(true);
+            s_used_us = esp_timer_get_time();
+            s_apply = false;
+            s_wake = false;
+            kept_off = false;
+            continue;                           // state_ms is from before this attempt
+        }
+        kept_off = false;
         s_wake = false;
         if (!s_on) {
             continue;
@@ -220,6 +289,13 @@ static void net_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(700));
             set_ap(false, false);
         }
+        if (s_open_us != 0 && !s_ap) {
+            s_open_us = 0;
+        } else if (s_open_us != 0 && (now - s_open_us > RELEASE_MS * 1000LL || (now - s_open_us > TRY_MS * 1000LL && clients() == 0))) {
+            ESP_LOGW(TAG, "own network takes its password");
+            s_open_us = 0;
+            set_ap(true, false);
+        }
         dev_cfg_t *c = heap_caps_malloc(sizeof(*c), MALLOC_CAP_SPIRAM);
         dev_cfg_get(c);
         const int64_t sleep = c->setup_done ? c->sleep_min * 60000000LL : 0;
@@ -227,14 +303,9 @@ static void net_task(void *arg)
         if (clients() > 0) {
             s_used_us = now;
         }
-        if (sleep > 0 && now - s_used_us > sleep) {
+        if (sleep > 0 && now - s_used_us > sleep && ble_runs()) {       // without Bluetooth it is the only way in
             ESP_LOGW(TAG, "nobody uses the page: Wi-Fi off until the button");
-            s_sta = NET_STA_OFF;
-            esp_wifi_disconnect();
-            esp_wifi_stop();
-            s_on = false;
-            s_ap = false;
-            names_set_ap(false, 0);
+            wifi_stop();
         }
     }
 }
@@ -258,6 +329,12 @@ void net_start(void)
 void net_get(net_stat_t *out)
 {
     memset(out, 0, sizeof(*out));
+    dev_cfg_t *c = heap_caps_malloc(sizeof(*c), MALLOC_CAP_SPIRAM);
+    if (c != NULL) {
+        dev_cfg_get(c);
+        out->set = !c->wifi_off;
+        free(c);
+    }
     out->on = s_on;
     out->ap = s_ap;
     out->ap_clients = clients();
@@ -284,7 +361,7 @@ void net_get(net_stat_t *out)
     }
 }
 
-void net_apply(void) { s_apply = true; }
+void net_apply(bool stay) { s_stay = stay; s_apply = true; }
 void net_ap_release(void) { s_release = true; }
 void net_touch(void) { s_used_us = esp_timer_get_time(); }
 void net_wake(void) { s_wake = true; }

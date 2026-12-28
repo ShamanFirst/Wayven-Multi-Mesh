@@ -28,10 +28,10 @@ The diagram groups wires by function. Follow the printed pin names on each board
 
 Hold the ESP32-S3-Zero with **the chip facing you and USB-C at the top**. [Waveshare’s diagram](https://docs.waveshare.com/ESP32-S3-Zero#onboard-resources) labels the left button **BOOT** (6) and the right button **RESET** (7). The radio’s RESET wire in the table is a separate connection.
 
-In prototype 0.1.0, a short press of BOOT during normal operation is intended to wake Wi-Fi. Hardware confirmation is pending. **Holding BOOT for about five seconds clears the dashboard PIN and access-point password, disables automatic joining of the home network and opens the board’s Wi-Fi network.**
+A short press of BOOT during normal operation wakes Wi-Fi and lets a new phone pair over Bluetooth for two minutes. **Holding BOOT for about five seconds clears the dashboard PIN and access-point password, disables automatic joining of the home network and opens the board’s Wi-Fi network.**
 
 ## Local dashboard
 
-On a provisioned test unit, the first-run wizard opens over the board’s Wi-Fi. If needed, enter `http://192.168.4.1/` in a browser while connected to that access point. Set a Wi-Fi password and a dashboard PIN before using the device around other people. Keep location sharing off during routine tests. [More on privacy and reporting](../SECURITY.md).
+On a provisioned test unit, the first-run wizard opens over the board’s Wi-Fi. If needed, enter `http://192.168.4.1/` in a browser while connected to that access point. The setup asks for a strong Wi-Fi password. Set a dashboard PIN too before using the device around other people. Keep location sharing off during routine tests. [More on privacy and reporting](../SECURITY.md).
 
 This describes our bench setup. Read the [installation guide](../INSTALL.md) before flashing. Follow the radio rules for your location.

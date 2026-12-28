@@ -43,21 +43,28 @@ typedef struct {
 #define LORA_FE_NCO     1000    // steps of the oscillator's table
 
 typedef struct {
-    int decim;                  // input samples per output sample: 1 or 4
+    int decim;                  // input samples per output sample: 1, 2 or 4
     int16_t hb[16];             // the non-zero taps, the centre one last
     int16_t dec[LORA_FE_DEC] __attribute__((aligned(16)));
     int16_t nco[2 * LORA_FE_NCO];       // the frequency shift: cosine, sine
     int nco_at;
-    int nco_len;
+    int nco_len;                // steps after which the table begins again
     int phase;                  // input samples until the next output, when decimating
-    int16_t in_i[LORA_FE_BLOCK + LORA_FE_DEC + 8] __attribute__((aligned(16)));
-    int16_t in_q[LORA_FE_BLOCK + LORA_FE_DEC + 8] __attribute__((aligned(16)));
+    union {                     // the shifted input: I and Q apart for a decimation by 4, in pairs for one by 2
+        struct {
+            int16_t in_i[LORA_FE_BLOCK + LORA_FE_DEC + 8] __attribute__((aligned(16)));
+            int16_t in_q[LORA_FE_BLOCK + LORA_FE_DEC + 8] __attribute__((aligned(16)));
+        };
+        int16_t in[2 * (LORA_FE_BLOCK + LORA_FE_DEC + 8)] __attribute__((aligned(16)));
+    };
     int16_t mid[2 * (LORA_FE_BLOCK + LORA_FE_HB + 9)] __attribute__((aligned(16)));
 } lora_fe_t;
 
 // rate_hz of the stream, offset_hz of the channel's centre from the stream's (in steps of 500 Hz at
-// 500 kS/s), bandwidth. The stream must be 2 or 8 times the bandwidth.
+// 500 kS/s), bandwidth. The stream must be 2, 4 or 8 times the bandwidth.
 bool lora_fe_init(lora_fe_t *fe, uint32_t rate_hz, int32_t offset_hz, uint32_t bw_hz);
+// The shift it really makes for this offset.
+int32_t lora_fe_shift(uint32_t rate_hz, int32_t offset_hz);
 // Takes up to LORA_FE_BLOCK pairs of int8 I, Q, a multiple of 16; returns how many samples it wrote
 // to out (aligned to 16 bytes, room for LORA_FE_BLOCK). A sample value of 1 becomes 256.
 size_t lora_fe_run(lora_fe_t *fe, const int8_t *iq, size_t pairs, lora_s16_t *out);
@@ -70,8 +77,11 @@ typedef struct {
     uint32_t freq_hz;           // carrier, for the clock error that goes with a carrier error
     uint8_t sync_word;          // 0x2B Meshtastic, 0x12 MeshCore
     float clock_ppm;            // error of our sample clock that the carrier no longer shows
+    float off_hz;               // the network's carrier is this far above the centre of our channel
     uint16_t max_preamble;      // symbols to wait for the sync word after a preamble was found
     uint32_t ring;              // samples kept, a power of two
+    bool coarse;                // looks for preambles in steps of a bin, not of half a bin: half the memory
+                                // and work, for slow profiles, whose preambles stand out all the same
     bool shared;                // no ring of its own (lora_rx_put): several receivers of one channel
                                 // read one that the caller fills (lora_rx_share, lora_rx_take)
 } lora_rx_cfg_t;
@@ -125,6 +135,8 @@ void lora_rx_share(lora_rx_t *rx, const lora_s8_t *ring, uint32_t size);
 void lora_rx_take(lora_rx_t *rx, uint64_t head);
 // Samples behind the newest one the receiver still reads, at most.
 uint32_t lora_rx_depth(uint8_t sf);
+// The ring for a receiver that reads every block at once, in samples.
+uint32_t lora_ring_size(uint8_t sf);
 // Samples taken so far; packets give their times in this count.
 uint64_t lora_rx_position(const lora_rx_t *rx);
 // A packet of this network is on the air now (for listening before talking).

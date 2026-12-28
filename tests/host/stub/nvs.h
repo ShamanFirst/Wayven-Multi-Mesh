@@ -4,6 +4,9 @@ typedef int nvs_handle_t;
 #define NVS_READWRITE 1
 #define NVS_READONLY 0
 #define ESP_ERR_NVS_NOT_FOUND 5
+#ifndef ESP_ERR_NO_MEM
+#define ESP_ERR_NO_MEM 0x101
+#endif
 typedef int esp_err_t;
 #define esp_err_to_name(e) ""
 #define nvs_open(a,b,c) ((void)(c),1)

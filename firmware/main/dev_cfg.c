@@ -6,11 +6,13 @@
 #include <string.h>
 #include <time.h>
 
+#include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "mesh_store.h"
 #include "mesh_svc.h"
 
@@ -42,13 +44,30 @@ static void defaults(dev_cfg_t *c)
 void dev_cfg_load(void)
 {
     s_lock = xSemaphoreCreateMutex();
-    const size_t n = mesh_store_read("dev", &s_cfg, sizeof(s_cfg));
-    if (n >= offsetof(dev_cfg_t, pos_time) && n < sizeof(s_cfg)) {
-        memset((uint8_t *)&s_cfg + n, 0, sizeof(s_cfg) - n);
+    // A device without settings is new only when it has no identity either.
+    const bool fresh = mesh_store_missing("dev") && mesh_store_missing("idt");
+    size_t n = 0;
+    for (int i = 0; i < 3 && n == 0 && !fresh; i++) {
+        vTaskDelay(pdMS_TO_TICKS(i * 50));
+        n = mesh_store_read("dev", &s_cfg, sizeof(s_cfg));
     }
-    if (n < offsetof(dev_cfg_t, pos_time) || s_cfg.format != FORMAT) {
-        defaults(&s_cfg);
+    if (n >= offsetof(dev_cfg_t, pos_time) && s_cfg.format == FORMAT) {
+        memset((uint8_t *)&s_cfg + n, 0, sizeof(s_cfg) - n);
+        s_cfg.wifi_off = s_cfg.wifi_off && !s_cfg.bt_off;      // one way in always stays
+        return;
+    }
+    defaults(&s_cfg);
+    if (fresh) {
         mesh_store_write("dev", &s_cfg, sizeof(s_cfg));
+        return;
+    }
+    // There were settings and they cannot be read. The defaults have no PIN: a fault must not open the device
+    // to everybody. So nobody gets in until a restart reads them or the owner holds BOOT (net_rescue), and
+    // until then nothing is written over them.
+    ESP_LOGE("dev_cfg", "the settings cannot be read (%u bytes): closed until BOOT is held", (unsigned)n);
+    s_cfg.setup_done = true;
+    for (size_t i = 0; i < sizeof(s_cfg.pin) - 1; i++) {
+        s_cfg.pin[i] = (char)('!' + esp_random() % 94);
     }
 }
 
@@ -65,6 +84,26 @@ bool dev_cfg_set(const dev_cfg_t *cfg)
     s_cfg = *cfg;
     xSemaphoreGive(s_lock);
     return mesh_store_write("dev", cfg, sizeof(*cfg));
+}
+
+bool dev_pass_ok(const char *pass)
+{
+    bool small = false;
+    bool capital = false;
+    bool digit = false;
+    bool special = false;
+    size_t n = 0;
+    for (; pass[n] != '\0'; n++) {
+        const char c = pass[n];
+        if (c < ' ' || c > '~') {
+            return false;                       // phones do not agree on how to send other letters
+        }
+        small = small || (c >= 'a' && c <= 'z');
+        capital = capital || (c >= 'A' && c <= 'Z');
+        digit = digit || (c >= '0' && c <= '9');
+        special = special || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ');
+    }
+    return n >= DEV_PASS_MIN && n <= DEV_PASS_MAX && small && capital && digit && special;
 }
 
 bool dev_lang_ok(const char *lang)

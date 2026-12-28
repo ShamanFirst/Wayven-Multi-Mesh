@@ -81,9 +81,9 @@ static bool erase(flog_t *f, uint32_t i)
     return true;
 }
 
-// Calls cb for the records of one sector; returns where they end. What follows a record whose
+// Calls cb for the records of one sector from the offset `from` on; returns where they end. What follows a record whose
 // length makes no sense cannot be found any more: the sector counts as full then.
-static uint32_t walk(const flog_t *f, uint32_t i, flog_cb cb, void *ctx)
+static uint32_t walk(const flog_t *f, uint32_t i, uint32_t from, flog_cb cb, void *ctx)
 {
     const uint8_t *base = f->map + i * FLOG_SECTOR;
     uint32_t at = sizeof(sector_t);
@@ -101,7 +101,7 @@ static uint32_t walk(const flog_t *f, uint32_t i, flog_cb cb, void *ctx)
         if (r.len > FLOG_MAX || at + space_of(r.len) > FLOG_SECTOR) {
             return FLOG_SECTOR;
         }
-        if (cb != NULL && crc_of(r.len, r.type, base + at + sizeof(r)) == r.crc) {
+        if (cb != NULL && at >= from && crc_of(r.len, r.type, base + at + sizeof(r)) == r.crc) {
             cb(ctx, i * FLOG_SECTOR + at, r.type, base + at + sizeof(r), r.len);
         }
         at += space_of(r.len);
@@ -132,7 +132,7 @@ bool flog_open(flog_t *f, const char *label)
     if (!found) {
         return flog_wipe(f);
     }
-    f->used = walk(f, f->at, NULL, NULL);
+    f->used = walk(f, f->at, 0, NULL, NULL);
     f->next_clean = is_clean(f, after(f, f->at));
     return true;
 }
@@ -147,9 +147,33 @@ void flog_scan(const flog_t *f, flog_cb cb, void *ctx)
         const uint32_t i = (f->at + k) % f->sectors;
         const sector_t *s = sector(f, i);
         if (s != NULL && (int32_t)(f->seq - s->seq) >= 0) {
-            walk(f, i, cb, ctx);
+            walk(f, i, 0, cb, ctx);
         }
     }
+}
+
+bool flog_walk(const flog_t *f, uint32_t *at, flog_cb cb, void *ctx)
+{
+    if (f->map == NULL) {
+        return false;
+    }
+    const uint32_t oldest = f->seq > f->sectors ? f->seq - f->sectors + 1 : 1;
+    uint32_t seq = *at / FLOG_SECTOR;
+    uint32_t from = *at % FLOG_SECTOR;
+    if (seq < oldest) {
+        seq = oldest;
+        from = 0;
+    }
+    if (seq < f->seq || (seq == f->seq && from < f->used)) {
+        const uint32_t i = (f->at + f->sectors - (f->seq - seq)) % f->sectors;
+        const sector_t *s = sector(f, i);
+        if (s != NULL && s->seq == seq) {
+            walk(f, i, from, cb, ctx);
+        }
+    }
+    const bool more = seq < f->seq;
+    *at = more ? (seq + 1) * FLOG_SECTOR : f->seq * FLOG_SECTOR + f->used;
+    return more;
 }
 
 uint32_t flog_append(flog_t *f, uint8_t type, const void *data, size_t len)

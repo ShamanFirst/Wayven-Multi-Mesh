@@ -2,6 +2,89 @@
 
 # Dziennik testów sprzętowych
 
+## 28 grudnia 2026 · Wayven Multi Mesh 0.1.1-rc.3, filtr antyspamowy i Wi-Fi
+
+**Filtr antyspamowy, na komputerze.** Odtworzyliśmy prawdziwą falę spamu, którą płytka nagrała z eteru, razem ze wszystkimi innymi wiadomościami z jej pamięci.
+
+| Próba | Wynik |
+| --- | ---: |
+| Ukryte wiadomości ze spamem | 111 ze 111 |
+| Inne wiadomości ukryte przez pomyłkę | 1 z 1199 |
+| Ta sama fala z losowymi nazwami i zwykłą treścią, symulacja | ukryte 108 ze 111 |
+| **Ta sama fala pod nazwami znanych osób, symulacja** | **ukryte 0 ze 111** |
+
+Progi dobraliśmy na tej jednej fali. Prawdziwego spamu na żywo z włączonym filtrem jeszcze nie odebraliśmy.
+
+**Symulacja zapisu:** 26 992 wiadomości, 39 restartów i dwa telefony, z filtrem i usuwaniem. Zakończona pomyślnie.
+
+**Wi-Fi, na płytce z telefonem z Androidem 14:** telefon połączył się z własną siecią płytki przez WPA3 i przez WPA2. Złe hasło zostało odrzucone. Sześć połączeń z rzędu nie przerwało odbioru radia. Podczas konfiguracji z domową siecią telefon pozostał połączony, a po jego odejściu sieć płytki zażądała hasła.
+
+**Bluetooth z tym samym telefonem:** prawdziwe pakiety i wiadomości dochodziły, gdy telefon był połączony.
+
+**Jeszcze niesprawdzone:** iPhone'y i starsze telefony z WPA3, konfiguracja z domową siecią na kanale Wi-Fi innym niż 6 oraz reset fabryczny na płytce.
+
+## 24 grudnia 2026 · Wayven Multi Mesh 0.1.1-rc.3, celowe awarie
+
+**Ta sama płytka, wersja testowa z wywoływanymi usterkami.**
+
+| Usterka | Co zrobiło urządzenie |
+| --- | --- |
+| Zawieszone zadanie radia, usługi albo dekodera | Restart po około 30 sekundach i powrót do pracy, 3 z 3 |
+| Moduł radiowy zresetowany w trakcie odbioru | Odbiór wrócił po 0,5 sekundy |
+| Moduł radiowy nie odpowiada | Strona i logowanie działają. Po usunięciu usterki odbiór wrócił po 0,9 sekundy |
+| Nie da się odczytać ustawień | Urządzenie zostaje zamknięte i niczego nie nadpisuje. Po następnym starcie wróciły te same ustawienia |
+| Zgadywanie PIN-u | Po pięciu próbach przerwa 30 sekund, potem coraz dłuższa, do 8 minut |
+
+**Szukanie sieci z włączonym Bluetooth** gubiło część pakietów MediumSlow i LongModerate, bo Bluetooth zajmuje szybką pamięć. Po nowym podziale na pięć rund odczytaliśmy 26 z 26.
+
+**Wolne profile z włączonym Bluetooth, pakiety jeden po drugim:** LongModerate i LongSlow osobno oraz pary ShortSlow + LongModerate, LongFast + LongModerate, ShortSlow + LongSlow, ShortSlow + LongFast, LongFast + LongSlow i MediumSlow + LongFast: 123 ze 123. LongModerate razem z LongSlow gubił ponad połowę pakietów. Z lżejszym szukaniem sygnału odczytaliśmy 33 z 34.
+
+## 24 grudnia 2026 · Wayven Multi Mesh 0.1.1-rc.3, Bluetooth
+
+**Ta sama płytka, połączona przez Bluetooth z komputerem.** Aplikację sprawdziliśmy w emulatorze Androida, także z danymi z tej płytki. Prawdziwy telefon przyszedł później, 28 grudnia. Pakiety znów były sztuczne, dodawane do próbek z radia, a przez Bluetooth cały czas płynęły dane.
+
+| Próba | Wynik |
+| --- | ---: |
+| Sześć par profili podczas ciągłego przesyłania | 40 z 42 |
+| ShortSlow + LongFast, Bluetooth połączony, bez przesyłania | 16 z 16 |
+| **LongFast obok ShortSlow podczas ciągłego pobierania całej historii** | **6 z 8** |
+| Pobranie całej historii, 1309 wiadomości | 3,7 s |
+| Pięć połączeń po rozłączeniu | 2,6 do 6,2 s |
+| Aktualizacja przez Bluetooth, 1,45 MB | 62 s |
+
+Całą historię telefon pobiera raz, przy pierwszym połączeniu. Przez te kilka sekund pakiet LongFast może przepaść.
+
+Uszkodzony plik i plik, który nie jest programem, zostały odrzucone. Aktualizacja przerwana w połowie nie zmieniła programu. Restart w pierwszej minucie przywrócił poprzednią wersję.
+
+Podczas tych prób nie było słychać żadnego innego węzła, ani z Bluetooth, ani bez niego.
+
+## 24 grudnia 2026 · Wayven Multi Mesh 0.1.1-rc.3, sieci w okolicy
+
+**Ta sama płytka, sztuczne pakiety dodawane do próbek z radia, jeden po drugim.** Niczego nie nadawaliśmy. Doszły cztery profile: LongModerate, LongSlow, NarrowFast i NarrowSlow. Nie sprawdziliśmy ich jeszcze z prawdziwym urządzeniem Meshtastic.
+
+| Próba | Odczytane |
+| --- | ---: |
+| Pełne szukanie sieci, wszystkie dziewięć profili | 26 z 26 |
+| LongModerate, NarrowFast i NarrowSlow osobno | 15 z 15 |
+| LongSlow osobno | 7 z 7 |
+| MediumSlow + LongFast | 18 z 18 |
+| LongFast + LongSlow, LongFast + LongModerate, LongModerate + LongSlow, MediumSlow + LongModerate, LongFast + NarrowSlow | 30 z 30 |
+
+Rundy szukania były w tej próbie skrócone do 17 sekund. Podczas szukania wiadomość na własnym profilu trafiła do czatu, a pakiet z obcego profilu tylko do wyników. W czasie próby nie było słychać prawdziwych pakietów z innych sieci.
+
+**LongFast obok drugiego wolnego profilu** (MediumSlow, LongModerate lub LongSlow) korzysta z lżejszego szukania sygnału. W symulacji słabych sygnałów ginął przez to mniej więcej jeden pakiet na dwadzieścia.
+
+## 23 grudnia 2026 · Wayven Multi Mesh 0.1.1-rc.3, odbiór MeshCore
+
+**76 minut prawdziwego ruchu.** Płytka i drugi odbiornik z innym układem radiowym słuchały obok siebie. Sprawdzaliśmy, ile pakietów odczytanych przez drugi odbiornik odczytała też płytka.
+
+| Wersja | MeshCore | Meshtastic |
+| --- | ---: | ---: |
+| Przed zmianą, wcześniejsza próba | 327 z 355 | |
+| **0.1.1-rc.3** | **174 ze 175** | **441 z 441** |
+
+**Przyczyna:** odczyt radia porcjami zostawiał obok każdego sygnału jego słabe kopie. Przy silnych pakietach dekoder czasem szedł za kopią. Teraz wybiera prawdziwy sygnał.
+
 ## 20 grudnia 2026 · Wayven Multi Mesh 0.1.1-rc.2
 
 **Jeden zestaw ESP32-S3-Zero z Core2021-HF, ROM 1.24.** Wersja testowa dodawała sztuczne pakiety LoRa do próbek odbieranych przez radio. W tej części niczego nie nadawaliśmy. Wyniki pokazują, czy dekodery nadążają. Nie mówią nic o zasięgu.
@@ -78,7 +161,7 @@ Liczniki pakietów obejmują również ruch poza czatem. Nie znamy łącznej lic
 - **27 041 zapisów wiadomości** oraz **61 ponownych inicjalizacji** w teście pamięci wiadomości.
 - **1 631 symulowanych zaników zasilania** w osobnym teście odzyskiwania dziennika.
 
-Oba testy powtórzyliśmy dla 0.1.1-rc.2. Przeszły.
+Oba testy powtórzyliśmy dla 0.1.1-rc.3. Przeszły.
 
 Liczby opisują operacje w trakcie symulacji. Nie określają pojemności pamięci płytki, prędkości zapisu ani trwałości flash.
 
@@ -86,5 +169,6 @@ Liczby opisują operacje w trakcie symulacji. Nie określają pojemności pamię
 
 - **Przerwy w odbiorze.** W osobnej sesji po 8 godz. i 18 min pracy urządzenie odnotowało 50 wznowień strumienia radiowego. W jednym z okien pomiarowych suma przerw w kategorii „inne” wyniosła około 10,2 s. Badamy przyczynę. Liczniki zapisu wskazały zero błędów i zero utraconych wiadomości. Pakiety pominięte przed dekodowaniem nie trafiają do tych liczników.
 - **Udostępnianie pozycji.** Safari na iPhonie 15 przekazało pozycję do lokalnego panelu. Odbiór na drugim urządzeniu po automatycznej wysyłce wymaga jeszcze próby z fikcyjnymi współrzędnymi.
+- **Cztery nowe profile.** LongModerate, LongSlow, NarrowFast i NarrowSlow czekają na próbę z prawdziwym urządzeniem Meshtastic.
 - **LongFast za pierwszym razem.** Szukamy przyczyny pojedynczych nadań, które przepadają.
 - **Próby terenowe.** Planujemy powtarzalne próby dostarczania wiadomości MeshCore, porównanie wyników na znanych odległościach i wielogodzinną pracę.

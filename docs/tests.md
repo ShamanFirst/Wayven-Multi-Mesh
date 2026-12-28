@@ -2,6 +2,89 @@
 
 # Hardware test log
 
+## 28 December 2026 · Wayven Multi Mesh 0.1.1-rc.3, spam filter and Wi-Fi
+
+**The spam filter, on a computer.** We replayed a real wave of spam that the board had recorded over the air, together with all the other messages from its memory.
+
+| Trial | Result |
+| --- | ---: |
+| Spam messages hidden | 111 of 111 |
+| Other messages hidden by mistake | 1 of 1,199 |
+| The same wave with random names and ordinary texts, simulated | 108 of 111 hidden |
+| **The same wave under the names of known people, simulated** | **0 of 111 hidden** |
+
+The thresholds were chosen on this one wave. We have not received live spam with the filter turned on yet.
+
+**Storage simulation:** 26,992 messages, 39 restarts and two phones, with the filter and deletions in use. It passed.
+
+**Wi-Fi, on the board with an Android 14 phone:** the phone joined the board's own network over WPA3 and over WPA2. A wrong password was refused. Six connections in a row caused no gap in radio reception. During the setup with a home network the phone stayed connected, and once it left, the board's network asked for the password.
+
+**Bluetooth with the same phone:** real packets and messages arrived while the phone was linked.
+
+**Not checked yet:** iPhones and older phones with WPA3, setup with a home network on a Wi-Fi channel other than 6, and a factory reset on the board.
+
+## 24 December 2026 · Wayven Multi Mesh 0.1.1-rc.3, faults on purpose
+
+**The same board, a test build with faults that can be triggered.**
+
+| Fault | What the device did |
+| --- | --- |
+| The radio, service or decoder task hangs | Restarted after about 30 seconds and went on, 3 of 3 |
+| The radio module is reset during reception | Reception came back after 0.5 seconds |
+| The radio module does not answer | The page and login keep working. Once the fault was gone, reception came back after 0.9 seconds |
+| The settings cannot be read | The device stays closed and overwrites nothing. The next start brought the same settings back |
+| Guessing the PIN | A 30-second wait after five attempts, then longer ones, up to 8 minutes |
+
+**The search for networks with Bluetooth on** lost some MediumSlow and LongModerate packets, because Bluetooth takes fast memory. With the new split into five rounds we decoded 26 of 26.
+
+**Slow profiles with Bluetooth on, one packet after another:** LongModerate and LongSlow alone and the pairs ShortSlow + LongModerate, LongFast + LongModerate, ShortSlow + LongSlow, ShortSlow + LongFast, LongFast + LongSlow and MediumSlow + LongFast: 123 of 123. LongModerate together with LongSlow lost more than half of its packets. With a lighter signal search we decoded 33 of 34.
+
+## 24 December 2026 · Wayven Multi Mesh 0.1.1-rc.3, Bluetooth
+
+**The same board, connected to a computer over Bluetooth.** We checked the app in the Android emulator, also with data from this board. A real phone came later, on 28 December. The packets were artificial again, added to the samples from the radio, while data kept flowing over Bluetooth.
+
+| Trial | Result |
+| --- | ---: |
+| Six pairs of profiles during continuous transfer | 40 of 42 |
+| ShortSlow + LongFast, Bluetooth connected, no transfer | 16 of 16 |
+| **LongFast next to ShortSlow while the whole history was downloaded over and over** | **6 of 8** |
+| Download of the whole history, 1309 messages | 3.7 s |
+| Five connections after disconnecting | 2.6 to 6.2 s |
+| Update over Bluetooth, 1.45 MB | 62 s |
+
+The phone downloads the whole history once, on the first connection. A LongFast packet may get lost during those few seconds.
+
+A damaged file and a file that is not firmware were refused. An update interrupted halfway did not change the firmware. A restart within the first minute brought back the previous version.
+
+No other node could be heard during these trials, with Bluetooth or without it.
+
+## 24 December 2026 · Wayven Multi Mesh 0.1.1-rc.3, networks nearby
+
+**The same board, artificial packets added to the samples from the radio, one after another.** Nothing was transmitted. Four profiles are new: LongModerate, LongSlow, NarrowFast and NarrowSlow. We have not tested them with a real Meshtastic device yet.
+
+| Trial | Decoded |
+| --- | ---: |
+| Full search for networks, all nine profiles | 26 of 26 |
+| LongModerate, NarrowFast and NarrowSlow alone | 15 of 15 |
+| LongSlow alone | 7 of 7 |
+| MediumSlow + LongFast | 18 of 18 |
+| LongFast + LongSlow, LongFast + LongModerate, LongModerate + LongSlow, MediumSlow + LongModerate, LongFast + NarrowSlow | 30 of 30 |
+
+Search rounds were shortened to 17 seconds in this trial. During a search, a message on the device’s own profile reached the chat, and a packet from another profile appeared only in the results. No real packets from other networks were heard during the trial.
+
+**LongFast next to a second slow profile** (MediumSlow, LongModerate or LongSlow) uses a lighter signal search. In a simulation of weak signals this lost about one packet in twenty.
+
+## 23 December 2026 · Wayven Multi Mesh 0.1.1-rc.3, MeshCore reception
+
+**76 minutes of live traffic.** The board and a second receiver with a different radio chip listened next to each other. We counted how many packets decoded by the second receiver the board had decoded too.
+
+| Version | MeshCore | Meshtastic |
+| --- | ---: | ---: |
+| Before the change, an earlier trial | 327 of 355 | |
+| **0.1.1-rc.3** | **174 of 175** | **441 of 441** |
+
+**The cause:** reading the radio in portions left weak copies of every signal beside it. On strong packets the decoder sometimes followed a copy. It now picks the real signal.
+
 ## 20 December 2026 · Wayven Multi Mesh 0.1.1-rc.2
 
 **One ESP32-S3-Zero with a Core2021-HF, ROM 1.24.** The test build added artificial LoRa packets to the samples coming from the radio. Nothing was transmitted in this part. These results show whether the decoders keep up, not the range.
@@ -78,7 +161,7 @@ Packet counters include traffic other than chat. The number of packets transmitt
 - **27,041 message writes** and **61 storage reinitializations** in the message-store test.
 - **1,631 simulated power cuts** in a separate flash journal recovery test.
 
-Both tests were repeated with 0.1.1-rc.2 and passed.
+Both tests were repeated with 0.1.1-rc.3 and passed.
 
 These counts describe operations across the test runs. They do not measure the board’s capacity, write speed or endurance.
 
@@ -86,5 +169,6 @@ These counts describe operations across the test runs. They do not measure the b
 
 - **Reception gaps.** After 8 h 18 min of uptime in a separate session, the radio stream had restarted 50 times. One sampled window included about 10.2 seconds of gaps classified as “other”. The cause is still under investigation. The device reported zero failed writes and zero lost messages in its storage counters. Packets missed before decoding cannot appear in those counters.
 - **Position sharing.** Safari on an iPhone 15 supplied a position to the local dashboard. Receipt by a second device after automatic sharing still needs testing with simulated coordinates.
+- **The four new profiles.** LongModerate, LongSlow, NarrowFast and NarrowSlow still need a trial with a real Meshtastic device.
 - **LongFast at the first attempt.** We are looking for the cause of the single transmissions that get lost.
 - **Field testing.** We still need repeatable MeshCore delivery measurements, comparisons over known distances and runs of many hours.

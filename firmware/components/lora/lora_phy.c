@@ -1,6 +1,7 @@
 #include "lora_phy.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "lora_simd.h"
@@ -17,8 +18,8 @@
 #define PRE_HIST     32         // windows remembered while waiting for the sync word
 #define PRE_USE      16         // preamble symbols used for the carrier estimate
 #define SYNC_CAP     14.0f      // most each of the four sync symbols may add, so one alone is no sync
-#define SYNC_LIMIT   30.0f
-#define DOWN_LIMIT   13.0f
+#define SYNC_LIMIT   23.0f      // 30 and 13 lost one packet in six 12 dB under the noise; the
+#define DOWN_LIMIT   9.0f       // header's own check stops the false ones that come with less
 #define HALF         16384          // of the chirps and the interpolation: no sample of 32767 overflows then
 #define PIECE        64             // chips taken out of the ring at a time
 #define REFINE       64             // pieces a window is summed to when a tone is looked at closely
@@ -63,11 +64,16 @@ static void to_q15(const double *h, int16_t *out, int n)
     }
 }
 
+int32_t lora_fe_shift(uint32_t rate_hz, int32_t offset_hz)
+{
+    return (int32_t)(lround((double)offset_hz * LORA_FE_NCO / rate_hz) * (long)rate_hz / LORA_FE_NCO);
+}
+
 bool lora_fe_init(lora_fe_t *fe, uint32_t rate_hz, int32_t offset_hz, uint32_t bw_hz)
 {
     memset(fe, 0, sizeof(*fe));
     const uint32_t ratio = rate_hz / (bw_hz * LORA_OS);
-    if ((ratio != 1 && ratio != 4) || ratio * bw_hz * LORA_OS != rate_hz) {
+    if ((ratio != 1 && ratio != 2 && ratio != 4) || ratio * bw_hz * LORA_OS != rate_hz) {
         return false;
     }
     fe->decim = (int)ratio;
@@ -85,10 +91,23 @@ bool lora_fe_init(lora_fe_t *fe, uint32_t rate_hz, int32_t offset_hz, uint32_t b
     }
     to_q15(h, fe->dec, LORA_FE_DEC);
     const double cycles = round((double)offset_hz * LORA_FE_NCO / rate_hz);
+    int a = LORA_FE_NCO;
+    for (int b = abs((int)cycles); b != 0;) {
+        const int c = a % b;
+        a = b;
+        b = c;
+    }
+    fe->nco_len = LORA_FE_NCO / a;
+    // Decimation by 2 shifts at half the amplitude, where nothing overflows, and its first filter makes up
+    // for it: twice the taps, less one percent so that the centre one fits.
+    const double level = ratio == 2 ? 16383 : 32767;
+    for (int i = 0; ratio == 2 && i < k; i++) {
+        fe->dec[i] = (int16_t)lround(1.98 * fe->hb[i]);
+    }
     for (int i = 0; i < LORA_FE_NCO; i++) {
-        const double a = -2 * M_PI * fmod(cycles * i, LORA_FE_NCO) / LORA_FE_NCO;
-        fe->nco[2 * i] = (int16_t)lround(32767 * cos(a));
-        fe->nco[2 * i + 1] = (int16_t)lround(32767 * sin(a));
+        const double turn = -2 * M_PI * fmod(cycles * i, LORA_FE_NCO) / LORA_FE_NCO;
+        fe->nco[2 * i] = (int16_t)lround(level * cos(turn));
+        fe->nco[2 * i + 1] = (int16_t)lround(level * sin(turn));
     }
     return true;
 }
@@ -103,6 +122,35 @@ size_t lora_fe_run(lora_fe_t *fe, const int8_t *iq, size_t pairs, lora_s16_t *ou
     if (fe->decim == 1) {
         lk_widen(iq, mid, (int)pairs / 8);
         n = pairs;
+    } else if (fe->decim == 2) {
+        // The same half-band filter at the full rate: what would fold into the channel is far down its
+        // stop band. Every other output counts.
+        int16_t *x = fe->in + 2 * (keep + 2);
+        lk_widen(iq, mid, (int)pairs / 8);
+        for (size_t j = 0; j < pairs;) {
+            // The channels in use begin again after a few steps: a whole block fits the table then.
+            size_t m = (size_t)(LORA_FE_NCO - fe->nco_at) & ~(size_t)3;
+            m = m < pairs - j ? m : pairs - j;
+            if (m > 0) {
+                lk_cmul(mid + 2 * j, fe->nco + 2 * fe->nco_at, x + 2 * j, (int)m / 4);
+            } else {
+                int16_t w[8];
+                for (int i = 0; i < 4; i++) {
+                    memcpy(w + 2 * i, fe->nco + 2 * ((fe->nco_at + i) % LORA_FE_NCO), 4);
+                }
+                m = 4;
+                lk_cmul(mid + 2 * j, w, x + 2 * j, 1);
+            }
+            j += m;
+            fe->nco_at = (int)((size_t)fe->nco_at + m) % fe->nco_len;
+        }
+        lk_halfband(x - 2 * keep, mid, (int)pairs / 4, fe->dec);
+        memmove(x - 2 * keep, x - 2 * keep + 2 * pairs, (size_t)keep * 2 * sizeof(int16_t));
+        n = pairs / 2;
+        for (size_t j = 1; j < n; j++) {
+            mid[2 * j] = mid[4 * j];
+            mid[2 * j + 1] = mid[4 * j + 1];
+        }
     } else {
         const int old = LORA_FE_DEC;
         int16_t *i1 = fe->in_i + old;
@@ -276,6 +324,7 @@ typedef struct {
     float sync_score;           // of the window before, when it looked like the end of a sync word
     int sync_bin;
     // After synchronisation
+    float tone;                 // mean power of the preamble's tone, not capped
     float cfo;                  // bins
     float err;                  // averaged remainder of the tone, bins
     float llr[8][LORA_MAX_SF];
@@ -310,6 +359,8 @@ struct lora_rx {
     int16_t *ib;
     uint16_t *sums;             // SUM_WINDOWS rows of 2 n
     uint16_t *total;            // 2 n; SUM_WINDOWS times the cap stays far below 2^16
+    int slots;                  // in use: a coarse one follows two at once, more would take too long
+    int steps;                  // of the search in a bin: 2, or 1 when it is coarse and both have n
     int row;
     const lora_s8_t *ring;
     lora_s8_t *own;             // the ring when it is not shared
@@ -351,8 +402,10 @@ static void setup(lora_rx_t *rx, const lora_rx_cfg_t *cfg)
         rx->iup[2 * i + 1] = (int16_t)lround(HALF * sin(ph));
         rx->idown[2 * i] = rx->iup[2 * i];
         rx->idown[2 * i + 1] = (int16_t)-rx->iup[2 * i + 1];
-        rx->iup2[2 * i] = (int16_t)lround(HALF * cos(ph2));
-        rx->iup2[2 * i + 1] = (int16_t)lround(HALF * sin(ph2));
+        if (rx->iup2 != NULL) {
+            rx->iup2[2 * i] = (int16_t)lround(HALF * cos(ph2));
+            rx->iup2[2 * i + 1] = (int16_t)lround(HALF * sin(ph2));
+        }
         if (i < n / 2) {
             const int r = (int)reversed((unsigned)i, cfg->sf);
             const double a = M_PI * r / n;          // r / 2 is the reversal within n / 2
@@ -398,19 +451,22 @@ lora_rx_t *lora_rx_new(const lora_rx_cfg_t *cfg, lora_alloc_fn alloc, lora_free_
     }
     memset(rx, 0, sizeof(*rx));
     rx->max_n = (int)n;
+    const size_t steps = cfg->coarse ? 1 : 2;
+    rx->steps = (int)steps;
+    rx->slots = cfg->coarse ? 2 : SLOTS;
     // First what the search uses in every window, so that it gets the fast memory when that is short.
     rx->ia = alloc(2 * n * sizeof(int16_t));
     rx->ib = alloc(2 * n * sizeof(int16_t));
-    rx->total = alloc(2 * n * sizeof(uint16_t));
+    rx->total = alloc(steps * n * sizeof(uint16_t));
     rx->ifft_w = alloc(n * sizeof(int16_t));
     rx->iup = alloc(2 * n * sizeof(int16_t));
-    rx->iup2 = alloc(2 * n * sizeof(int16_t));
-    rx->sums = alloc(SUM_WINDOWS * 2 * n * sizeof(uint16_t));
+    rx->iup2 = cfg->coarse ? NULL : alloc(2 * n * sizeof(int16_t));
+    rx->sums = alloc(SUM_WINDOWS * steps * n * sizeof(uint16_t));
     rx->idown = alloc(2 * n * sizeof(int16_t));        // only a packet needs this
     rx->own = cfg->shared ? NULL : alloc(cfg->ring * sizeof(lora_s8_t));
     rx->ring = rx->own;
     rx->mask = cfg->ring - 1;
-    bool ok = rx->iup && rx->iup2 && rx->idown && rx->ifft_w && rx->ia && rx->ib && rx->sums && rx->total && (rx->own || cfg->shared);
+    bool ok = rx->iup && (rx->iup2 || cfg->coarse) && rx->idown && rx->ifft_w && rx->ia && rx->ib && rx->sums && rx->total && (rx->own || cfg->shared);
     for (int i = 0; i < SLOTS; i++) {
         rx->slot[i].down = alloc(n * sizeof(uint16_t));
         ok = ok && rx->slot[i].down != NULL;
@@ -440,8 +496,8 @@ void lora_rx_reset(lora_rx_t *rx)
     }
     rx->next = rx->head;
     rx->row = 0;
-    memset(rx->sums, 0, (size_t)SUM_WINDOWS * 2 * (size_t)rx->n * sizeof(uint16_t));
-    memset(rx->total, 0, 2 * (size_t)rx->n * sizeof(uint16_t));
+    memset(rx->sums, 0, (size_t)(SUM_WINDOWS * rx->steps * rx->n) * sizeof(uint16_t));
+    memset(rx->total, 0, (size_t)(rx->steps * rx->n) * sizeof(uint16_t));
 }
 
 void lora_ring_put(lora_s8_t *ring, uint32_t size, uint64_t head, const lora_s16_t *s, size_t n)
@@ -488,8 +544,14 @@ uint32_t lora_rx_depth(uint8_t sf)
     return 16u * ((uint32_t)LORA_OS << sf);
 }
 
+// Twice the depth where that is cheap.
+uint32_t lora_ring_size(uint8_t sf)
+{
+    return sf <= 8 ? 1u << 14 : sf <= 10 ? 1u << (6 + sf) : lora_rx_depth(sf);
+}
+
 // The window of n chips that starts at sample t (with a fraction) against one or two chirps: rx->ia and
-// rx->ib. Returns its energy as lk_dechirp(). Cubic interpolation, which halves the level; a window that
+// rx->ib, which stays as it is without the second. Returns its energy as lk_dechirp(). Cubic interpolation, which halves the level; a window that
 // starts right on a sample is taken as it is. The ring is in slow memory, so it is read once and in
 // small pieces.
 static uint32_t window(lora_rx_t *rx, double t, const int16_t *chirp, const int16_t *chirp2)
@@ -503,6 +565,7 @@ static uint32_t window(lora_rx_t *rx, double t, const int16_t *chirp, const int1
     enum { TAKE = LORA_OS * PIECE + 8 };        // a sample before the piece and two after it, and room
     int16_t x[2 * TAKE + 16] __attribute__((aligned(16)));
     int16_t y[4 * PIECE + 16] __attribute__((aligned(16)));
+    int16_t unused[2 * PIECE] __attribute__((aligned(16)));     // spares slow memory the traffic
     memset(x + 2 * TAKE, 0, 16 * sizeof(int16_t));              // the vector code reads a little further
     memset(y + 4 * PIECE, 0, 16 * sizeof(int16_t));
     uint32_t energy = 1;
@@ -522,7 +585,8 @@ static uint32_t window(lora_rx_t *rx, double t, const int16_t *chirp, const int1
             lk_fir(x, y, LORA_OS * PIECE / 4, h, 4);
             v = y;
         }
-        energy += lk_dechirp(v, chirp + 2 * i, chirp2 + 2 * i, rx->ia + 2 * i, rx->ib + 2 * i, PIECE);
+        energy += lk_dechirp(v, chirp + 2 * i, (chirp2 != NULL ? chirp2 : chirp) + 2 * i, rx->ia + 2 * i,
+                             chirp2 != NULL ? rx->ib + 2 * i : unused, PIECE);
     }
     return energy;
 }
@@ -552,7 +616,8 @@ static uint32_t power_scale(int n, uint32_t energy)
 static uint32_t add_powers(const lora_rx_t *rx, const int16_t *x, int first, uint32_t scale, uint16_t *row, int *bin)
 {
     const int n = rx->n;
-    const unsigned mask = 2 * (unsigned)n - 1;
+    const unsigned steps = (unsigned)rx->steps;
+    const unsigned mask = steps * (unsigned)n - 1;
     uint16_t *total = rx->total;
     const uint32_t cap = (uint32_t)(SUM_CAP * SUM_ONE);
     uint32_t best = 0;
@@ -563,7 +628,7 @@ static uint32_t add_powers(const lora_rx_t *rx, const int16_t *x, int first, uin
             const int im = *x++;
             uint32_t p = (uint32_t)(((uint64_t)(uint32_t)(re * re + im * im) * scale) >> 32);
             p = p > cap ? cap : p;
-            const unsigned f = (2u * (rx->rev_lo[i] | hi) + (unsigned)first) & mask;
+            const unsigned f = (steps * (rx->rev_lo[i] | hi) + (unsigned)first) & mask;
             const uint32_t t = (uint32_t)total[f] + p - row[f];
             total[f] = (uint16_t)t;
             row[f] = (uint16_t)p;
@@ -580,22 +645,23 @@ static uint32_t add_powers(const lora_rx_t *rx, const int16_t *x, int first, uin
 static void search(lora_rx_t *rx)
 {
     const int n = rx->n;
-    const int n2 = 2 * n;
+    const int steps = rx->steps;
+    const int n2 = steps * n;
     // Every other window starts half a chip later: whatever the sender's timing, half of the
     // windows then sample it well. The tone moves by one half-bin, which the sums undo.
-    const int odd = (int)(rx->window & 1);
+    const int odd = steps == 2 ? (int)(rx->window & 1) : 0;
     const uint32_t energy = window(rx, (double)(rx->next + (uint64_t)odd), rx->iup, rx->iup2);
     lk_fft(rx->ia, n, rx->ifft_w);
-    lk_fft(rx->ib, n, rx->ifft_w);
     const uint32_t scale = power_scale(n, energy);
     uint16_t *row = rx->sums + rx->row * n2;
     int bin = 0;
     int bin2 = 0;
     uint32_t best = add_powers(rx, rx->ia, -odd, scale, row, &bin);
-    const uint32_t best2 = add_powers(rx, rx->ib, 1 - odd, scale, row, &bin2);
-    if (best2 > best) {
-        best = best2;
-        bin = bin2;
+    if (steps == 2) {
+        lk_fft(rx->ib, n, rx->ifft_w);
+        const uint32_t best2 = add_powers(rx, rx->ib, 1 - odd, scale, row, &bin2);
+        bin = best2 > best ? bin2 : bin;
+        best = best2 > best ? best2 : best;
     }
     rx->row = (rx->row + 1) % SUM_WINDOWS;
     const uint64_t window = rx->next;
@@ -605,22 +671,29 @@ static void search(lora_rx_t *rx)
     if (best < (uint32_t)(SUM_LIMIT * SUM_ONE)) {
         return;
     }
-    // A strong tone fills its neighbours up to the cap too: the power in this window tells which
-    // of them it is.
+    // A strong tone fills its neighbours up to the cap too, and so do sidebands the board itself puts
+    // on it, a dozen bins away: the power in this window tells which of them it is.
     const int around = bin;
+    const uint32_t cap = (uint32_t)(SUM_CAP * SUM_ONE);
+    const uint16_t *before = rx->sums + (rx->row + SUM_WINDOWS - 2) % SUM_WINDOWS * n2;    // rx->row is the next one
+    const uint16_t *older = rx->sums + (rx->row + SUM_WINDOWS - 3) % SUM_WINDOWS * n2;
     int top = 0;
     for (int i = 0; i < n2; i++) {
         const int16_t *v = i < n ? rx->ia + 2 * i : rx->ib + 2 * (i - n);
-        const int f = (2 * (int)place(rx, i & (n - 1)) + (i < n ? 0 : 1) - odd) & (n2 - 1);
+        const int f = (steps * (int)place(rx, i & (n - 1)) + (i < n ? 0 : 1) - odd) & (n2 - 1);
         const int p = v[0] * v[0] + v[1] * v[1];
-        if (((f - around + 5) & (n2 - 1)) <= 10 && p > top) {
+        // Three symbols of a preamble are enough to get here, and what the windows before them left
+        // over then decides between a tone and its sidebands. Only a tone at the cap three times in a row
+        // may win from afar: a preamble's is, a data symbol's is not.
+        const bool rival = rx->total[f] + cap >= best && row[f] == cap && before[f] == cap && older[f] == cap;
+        if ((((f - around + 5) & (n2 - 1)) <= 10 || rival) && p > top) {
             top = p;
             bin = f;
         }
     }
     // A preamble's tone is its timing plus its carrier error. As if the carrier were right, the
     // symbol started this many samples before the window:
-    double start = (double)window - bin * LORA_OS / 2.0;
+    double start = (double)window - bin * LORA_OS / (double)steps;
     const double period = n * LORA_OS;
     const double grid = fmod(start, period);
     for (int i = 0; i < SLOTS; i++) {
@@ -633,13 +706,13 @@ static void search(lora_rx_t *rx)
     }
     rx->stat.candidates++;
     slot_t *s = NULL;
-    for (int i = 0; i < SLOTS && s == NULL; i++) {
+    for (int i = 0; i < rx->slots && s == NULL; i++) {
         s = rx->slot[i].state == IDLE ? &rx->slot[i] : NULL;
     }
     if (s == NULL) {
         // All busy: take over the least likely of those still waiting for a sync word.
         float least = (float)best / (SUM_ONE * SUM_WINDOWS);
-        for (int i = 0; i < SLOTS; i++) {
+        for (int i = 0; i < rx->slots; i++) {
             slot_t *o = &rx->slot[i];
             if (o->state == SYNC && o->k > 0) {
                 const float q = recent(o, 6);
@@ -713,7 +786,7 @@ static float refine(const lora_cf_t *sum, float f)
 // within two bins of it hardly moves during the part of the window that each point sums.
 static void add_window(lora_rx_t *rx, double t, const int16_t *chirp, lora_cf_t r, float f, lora_cf_t *sum)
 {
-    window(rx, t, chirp, chirp);
+    window(rx, t, chirp, NULL);
     const int16_t *x = rx->ia;
     const int each = rx->n / REFINE;
     const lora_cf_t turn = unit(-f / (float)rx->n);
@@ -747,6 +820,10 @@ static void synchronise(lora_rx_t *rx, slot_t *s, int last, int down_bin)
     }
     const float frac = atan2f(turn.im, turn.re) / PI2;
     const int use = have < 8 ? have : 8;
+    s->tone = 0;
+    for (int i = 0; i < use; i++) {
+        s->tone += s->pre_pow[(first - 1 - i) % PRE_HIST] / (float)use;
+    }
     lora_cf_t sum[REFINE] = {0};
     for (int i = 0; i < use; i++) {
         add_window(rx, s->t0 + (first - use + i) * s->period, rx->iup, unit(-frac * (float)i), 0, sum);
@@ -763,7 +840,7 @@ static void synchronise(lora_rx_t *rx, slot_t *s, int last, int down_bin)
     // their tones then fall on whole bins even if c is one bin off.
     const float tau = fu - c;
     const float bin_hz = (float)rx->cfg.bw_hz / (float)n;
-    const float cfo_hz = c * bin_hz;
+    const float cfo_hz = c * bin_hz - rx->cfg.off_hz;
     // The sender's chips come from the same crystal as its carrier.
     const double fast = (double)cfo_hz / rx->cfg.freq_hz - (double)rx->cfg.clock_ppm * 1e-6;
     s->t0 += first * s->period - (double)tau * LORA_OS;
@@ -771,8 +848,12 @@ static void synchronise(lora_rx_t *rx, slot_t *s, int last, int down_bin)
     s->period = n * LORA_OS * (1.0 - fast);
     s->t0 += 4.25 * s->period;
     for (int i = 0; i < SLOTS; i++) {
-        const slot_t *o = &rx->slot[i];
+        slot_t *o = &rx->slot[i];
         if (o != s && o->pkt.start != 0 && fabs((double)o->pkt.start - s->t0) < 8 * LORA_OS) {
+            if (o->state == HEADER && s->tone > o->tone) {
+                o->state = IDLE;                // that one follows a sideband of this tone
+                continue;
+            }
             s->state = IDLE;                    // the same packet, already followed by another slot
             return;
         }
@@ -793,12 +874,29 @@ static void synchronise(lora_rx_t *rx, slot_t *s, int last, int down_bin)
     rx->stat.syncs++;
 }
 
+// The preamble goes on in the windows where a sync word that ends with window k would be: then noise only
+// looks like one. The more chips a symbol has, the more often: one packet in 25 was lost that way at SF12.
+static bool goes_on(const slot_t *s, int k)
+{
+    float mean = 0;
+    int n = 0;
+    for (; n < 8 && n < k - 3; n++) {
+        mean += s->pre_pow[(k - 4 - n) % PRE_HIST];
+    }
+    const float half = 0.5f * mean / (float)n;
+    return s->pre_pow[(k - 3) % PRE_HIST] > half && s->pre_pow[(k - 2) % PRE_HIST] > half;
+}
+
 static void sync_step(lora_rx_t *rx, slot_t *s)
 {
     const int n = rx->n;
-    const uint32_t energy = window(rx, s->t0 + s->k * s->period, rx->iup, rx->idown);
+    // This window can be the second down chirp of the sync word or the first one. As long as the preamble's
+    // tone was there before, neither would count: half of the work is saved then.
+    const bool second = s->k >= 5 && !goes_on(s, s->k);
+    const bool first = s->k >= 4 && !goes_on(s, s->k + 1);
+    const bool chirps = first || second;
+    const uint32_t energy = window(rx, s->t0 + s->k * s->period, rx->iup, chirps ? rx->idown : NULL);
     lk_fft(rx->ia, n, rx->ifft_w);
-    lk_fft(rx->ib, n, rx->ifft_w);
     const uint32_t scale = power_scale(n, energy);
     const float e = 1.0f / SUM_ONE / 4294967296.0f * (float)scale;
     // Against the up chirp: preamble and sync word. Bit-reversed order is its own reverse.
@@ -823,25 +921,31 @@ static void sync_step(lora_rx_t *rx, slot_t *s)
     s->s1[slot] = p1 > SYNC_CAP ? SYNC_CAP : p1;
     s->s2[slot] = p2 > SYNC_CAP ? SYNC_CAP : p2;
     // Against the down chirp.
+    if (chirps) {
+        lk_fft(rx->ib, n, rx->ifft_w);
+    }
     const uint32_t cap = (uint32_t)(SYNC_CAP * SUM_ONE);
     uint32_t top = 0;
+    uint32_t top_whole = 0;                     // among bins at the cap in both windows the strongest one counts
     int bin = 0;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; chirps && i < n; i++) {
         const int re = rx->ib[2 * i];
         const int im = rx->ib[2 * i + 1];
-        uint32_t p = (uint32_t)(((uint64_t)(uint32_t)(re * re + im * im) * scale) >> 32);
+        const uint32_t whole = (uint32_t)(re * re + im * im);
+        uint32_t p = (uint32_t)(((uint64_t)whole * scale) >> 32);
         p = p > cap ? cap : p;
         const unsigned f = place(rx, i);
         const uint32_t both = p + s->down[f];
         s->down[f] = (uint16_t)p;
-        if (both > top) {
+        if (both > top || (both == top && whole > top_whole)) {
             top = both;
+            top_whole = whole;
             bin = (int)f;
         }
     }
     const float best = (float)top / SUM_ONE;
     const float word = s->s1[(s->k + 1) & 3] + s->s2[(s->k + 2) & 3];
-    const float score = s->k >= 5 && best > DOWN_LIMIT && best + word > SYNC_LIMIT ? best + word : 0;
+    const float score = second && best > DOWN_LIMIT && best + word > SYNC_LIMIT ? best + word : 0;
     if (s->sync_score > 0) {
         // One window may pass by chance next to the right one: the better of the two counts.
         if (score > s->sync_score) {
@@ -854,7 +958,8 @@ static void sync_step(lora_rx_t *rx, slot_t *s)
     s->sync_score = score;
     s->sync_bin = bin;
     s->k++;
-    if (s->k >= 8) {                            // the preamble faded away without a sync word
+    // Followed one bin off, a preamble looks faded; a sync word found all the same waits for the next window.
+    if (score == 0 && s->k >= 8) {              // the preamble faded away without a sync word
         if (recent(s, 8) < 1.9f || s->k > rx->cfg.max_preamble + 12) {
             s->state = IDLE;
             s->grid_until = s->t0 + s->k * s->period;
@@ -867,7 +972,7 @@ static void data_symbol(lora_rx_t *rx, slot_t *s, int i, bool reduced)
 {
     const int n = rx->n;
     // In the units of samples at their full level: the interpolation halved them.
-    const float e = (float)window(rx, s->t0 + s->k * s->period, rx->iup, rx->iup) * (1024.0f * 4);
+    const float e = (float)window(rx, s->t0 + s->k * s->period, rx->iup, NULL) * (1024.0f * 4);
     const float unit_p = (float)n * (float)n * 4;
     int16_t *x = rx->ia;
     const lora_cf_t step = unit(-(s->cfo + s->err) / (float)n);

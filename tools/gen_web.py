@@ -2,13 +2,16 @@
 """Builds the device's page: firmware/web/{index.html,style.css,app.js,icons.json} and the logo become
 one gzip file in firmware/main/www/. Without a time in it, so the same sources give the same bytes.
 Every language becomes a script next to it, <lang>.js.gz, from firmware/web/lang/<lang>.json: the
-Polish text is the key. A missing or left over text, or a lost {0}, stops the build.
+Polish text is the key. The page has the keys once, in the order of the texts in every script.
+A missing or left over text, or a lost {0}, stops the build.
 
     python3 tools/gen_web.py [--html FILE]     FILE also gets the plain page
     python3 tools/gen_web.py --missing de      texts still to translate
 """
 import argparse
+import base64
 import gzip
+import hashlib
 import io
 import json
 import re
@@ -42,16 +45,26 @@ def favicon():
     return "data:image/svg+xml," + quote(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 330 322">{orange}</svg>', safe="")
 
 
-def build():
+def build(keys):
     read = lambda n: (SRC / n).read_text(encoding="utf-8")
     css = re.sub(r"\s*\n\s*", "\n", re.sub(r"/\*.*?\*/", "", read("style.css"), flags=re.S)).strip()
     assert css.count("{") == css.count("}"), "style.css: a block is not closed"
-    js = "\n".join(s for s in (line.strip() for line in read("app.js").splitlines()) if s and not s.startswith("//"))
+    # From the keys and the script of the language: what app.js looks its texts up in.
+    names = json.dumps(keys, ensure_ascii=False, separators=(",", ":"))
+    assert "</" not in names
+    js = "if(window.WMM_T)window.WMM_WORDS=" + names + ".reduce(function(o,k,i){o[k]=WMM_T[i];return o},{});\n"
+    js += "\n".join(s for s in (line.strip() for line in read("app.js").splitlines()) if s and not s.startswith("//"))
     html = re.sub(r"<!--.*?-->", "", read("index.html"), flags=re.S)
     for mark, text in (("%CSS%", css), ("%ICONS%", icons()), ("%LOGO%", logo()), ("%FAVICON%", favicon()), ("%JS%", js)):
         assert mark in html or mark == "%LOGO%", mark
         html = html.replace(mark, text)
-    return re.sub(r"\n\s*", "\n", html)
+    html = re.sub(r"\n\s*", "\n", html)
+    # Names and messages come from strangers over the radio. Should one ever get into the page as code, the
+    # browser runs only the page's own script, and nothing goes out except to the device and the map server.
+    code = html[html.rindex("<script>") + 8:html.rindex("</script>")]
+    digest = base64.b64encode(hashlib.sha256(code.encode("utf-8")).digest()).decode()
+    assert html.count("%HASH%") == 1
+    return html.replace("%HASH%", "sha256-" + digest)
 
 
 def texts():
@@ -75,7 +88,7 @@ def words(lang, keys):
     bad += [k for k in keys if k in d and sorted(re.findall(r"\{\d\}", k)) != sorted(re.findall(r"\{\d\}", d[k]))]
     bad += [k for k in keys if k in d and "|" in k and d[k].count("|") != (2 if lang == "ru" else 1)]
     assert not bad, f"lang/{lang}.json: {len(bad)} texts: {bad[:8]}"
-    return f'window.WMM_LANG="{lang}";window.WMM_WORDS=' + json.dumps({k: d[k] for k in keys}, ensure_ascii=False, separators=(",", ":")) + ";"
+    return f'window.WMM_LANG="{lang}";window.WMM_T=' + json.dumps([d[k] for k in keys], ensure_ascii=False, separators=(",", ":")) + ";"
 
 
 def pack(name, data):
@@ -97,7 +110,7 @@ def main():
         have = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
         print("\n".join(k for k in keys if k not in have))
         return
-    page = build().encode("utf-8")
+    page = build(keys).encode("utf-8")
     if a.html:
         Path(a.html).write_bytes(page)
     size = pack("index.html", page)

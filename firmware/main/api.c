@@ -7,6 +7,7 @@
 #include <sys/time.h>
 #include <time.h>
 
+#include "ble.h"
 #include "cJSON.h"
 #include "dev_cfg.h"
 #include "driver/temperature_sensor.h"
@@ -15,6 +16,7 @@
 #include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 #include "esp_random.h"
+#include "esp_rom_crc.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -27,9 +29,11 @@
 #include "mesh_modem.h"
 #include "mesh_names.h"
 #include "mesh_radio.h"
+#include "mesh_scan.h"
 #include "mesh_store.h"
 #include "mesh_svc.h"
 #include "net.h"
+#include "sync.h"
 #include "web.h"
 
 static const char *const NET_ID[MESH_NETS] = {"mt", "mc"};
@@ -181,6 +185,17 @@ static bool conv_of(mesh_net_t net, const char *s, conv_t *out)
     return false;
 }
 
+// The same as the phone app writes it: "dm:<node>" or "ch:<key>", also for a channel that was taken away.
+static bool conv_key(const char *s, conv_t *out)
+{
+    char *end = NULL;
+    if (strlen(s) != 11 || (strncmp(s, "dm:", 3) != 0 && strncmp(s, "ch:", 3) != 0)) {
+        return false;
+    }
+    *out = (conv_t){.direct = s[0] == 'd', .key = (uint32_t)strtoul(s + 3, &end, 16)};
+    return *end == '\0';
+}
+
 static bool chan_open(mesh_net_t net, const mesh_net_cfg_t *c, int i)
 {
     return net == MESH_MT ? c->chan[i].key_len <= 1 : (i == 0 || c->chan[i].name[0] == '#');
@@ -203,8 +218,14 @@ static void msg_json(sbuf_t *b, mesh_net_t net, const mesh_msg_t *m, bool conv)
     sb_str(b, m->who);
     sb_add(b, ",\"text\":");
     sb_str(b, m->text);
-    if (m->packet != 0) {
+    if (m->packet != 0 && net == MESH_MC && !m->direct && m->status == MESH_ST_RECEIVED) {
+        sb_addf(b, ",\"via\":\"%0*x\"", (int)(m->packet >> 24) * 2, (unsigned)(m->packet & 0xFFFFFF));
+    } else if (m->packet != 0) {
         sb_addf(b, ",\"pk\":\"%08x\"", (unsigned)m->packet);
+    }
+    const uint8_t why = m->marks != 0 ? mesh_store_why(m->marks) : 0;
+    if (why != 0) {
+        sb_addf(b, ",\"sp\":%u", why);                   // hidden, and why (SPAM_*)
     }
     if (m->reply != 0) {
         sb_addf(b, ",\"re\":\"%08x\",\"rx\":%s", (unsigned)m->reply, B(m->flags & MESH_MSG_REACTION));
@@ -236,7 +257,7 @@ static void add_net(sbuf_t *b)
     net_stat_t n;
     net_get(&n);
     static const char *const sta[] = {"off", "connecting", "up", "failed"};
-    sb_addf(b, "\"wifi\":{\"ap\":%s,\"refused\":%u,\"clients\":%d,\"ap_ip\":\"%s\",\"sta\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"ch\":%d,\"error\":", B(n.ap), (unsigned)web_strangers(),
+    sb_addf(b, "\"wifi\":{\"on\":%s,\"set\":%s,\"ap\":%s,\"refused\":%u,\"clients\":%d,\"ap_ip\":\"%s\",\"sta\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"ch\":%d,\"error\":", B(n.on), B(n.set), B(n.ap), (unsigned)web_strangers(),
             n.ap_clients, n.ap_ip, sta[n.sta], n.sta_ip, n.rssi, n.channel);
     sb_str(b, n.sta_error);
     sb_add(b, "}");
@@ -257,16 +278,8 @@ static long heard_s(const mesh_svc_stat_t *st, mesh_rx_t rx)
     return st->last_heard[rx] == UINT32_MAX ? -1L : (long)st->last_heard[rx];
 }
 
-static void state_net(sbuf_t *b, mesh_net_t net, const mesh_svc_stat_t *st, mesh_msg_t *m)
+static void state_radio(sbuf_t *b, mesh_net_t net, const mesh_svc_stat_t *st, const mesh_net_cfg_t *cfg)
 {
-    mesh_net_cfg_t *cfg = net_cfg(net);
-    mesh_conv_t *conv = heap_caps_malloc(64 * sizeof(*conv), MALLOC_CAP_SPIRAM);
-    if (cfg == NULL || conv == NULL) {
-        free(cfg);
-        free(conv);
-        b->bad = true;
-        return;
-    }
     char me[16];
     mesh_svc_own_id(net, me, sizeof(me));
     lr_lora_cfg_t l;
@@ -290,10 +303,24 @@ static void state_net(sbuf_t *b, mesh_net_t net, const mesh_svc_stat_t *st, mesh
     }
     sb_add(b, "\"name\":");
     sb_str(b, cfg->name);
-    sb_addf(b, ",\"nodes\":%d,\"full\":%s,\"unread\":%d,\"packets\":%u,\"bad\":%u,\"sent\":%u,\"heard_s\":%ld,\"text_max\":%u,\"chans\":[",
+    sb_addf(b, ",\"nodes\":%d,\"full\":%s,\"unread\":%d,\"packets\":%u,\"bad\":%u,\"sent\":%u,\"heard_s\":%ld,\"text_max\":%u",
             st->nodes[net], B(st->nodes[net] >= MESH_NODES_MAX), st->unread[net], (unsigned)st->packets[net], (unsigned)st->bad[net],
             (unsigned)st->sent[net], heard_s(st, (mesh_rx_t)net),
             (unsigned)mesh_svc_text_max(net, 0));
+}
+
+static void state_net(sbuf_t *b, mesh_net_t net, const mesh_svc_stat_t *st, mesh_msg_t *m)
+{
+    mesh_net_cfg_t *cfg = net_cfg(net);
+    mesh_conv_t *conv = heap_caps_malloc(64 * sizeof(*conv), MALLOC_CAP_SPIRAM);
+    if (cfg == NULL || conv == NULL) {
+        free(cfg);
+        free(conv);
+        b->bad = true;
+        return;
+    }
+    state_radio(b, net, st, cfg);
+    sb_add(b, ",\"chans\":[");
     const int n = mesh_store_convs(net, conv, 64);
     for (int k0 = 0; k0 < slots(net) * cfg->nchan; k0++) {
         const int place = k0 % cfg->nchan;
@@ -307,7 +334,7 @@ static void state_net(sbuf_t *b, mesh_net_t net, const mesh_svc_stat_t *st, mesh
         sb_addf(b, "%s{\"c\":\"ch:%d\",\"slot\":%d,\"open\":%s,\"mute\":%s,\"count\":%d,\"unread\":%d,\"name\":", k0 ? "," : "", i, slot,
                 B(chan_open(net, cfg, place)), B(((slot ? cfg->mute2 : cfg->mute) >> place) & 1), c ? c->count : 0, c ? c->unread : 0);
         sb_str(b, mesh_svc_chan_name(net, i));
-        if (c != NULL && mesh_svc_message(net, c->last_uid, m)) {
+        if (c != NULL && c->show_uid != 0 && mesh_svc_message(net, c->show_uid, m)) {
             sb_add(b, ",\"last\":");
             msg_json(b, net, m, false);
         }
@@ -315,12 +342,12 @@ static void state_net(sbuf_t *b, mesh_net_t net, const mesh_svc_stat_t *st, mesh
     }
     sb_add(b, "],\"dms\":[");
     for (int k = 0, i = 0; k < n; k++) {
-        if (!conv[k].direct) {
-            continue;
+        if (!conv[k].direct || conv[k].show_uid == 0) {
+            continue;                                   // of a channel, or of a blocked sender
         }
         mesh_node_t node;
         const bool known = mesh_svc_node(net, conv[k].key, &node);
-        const bool last = mesh_svc_message(net, conv[k].last_uid, m);
+        const bool last = mesh_svc_message(net, conv[k].show_uid, m);
         sb_addf(b, "%s{\"c\":\"dm:%08x\",\"slot\":%d,\"mute\":%s,\"count\":%d,\"unread\":%d,\"name\":", i++ ? "," : "", (unsigned)conv[k].key,
                 known && net == MESH_MT ? mesh_svc_node_slot(&node) : 0, B(known && (node.user & MESH_USER_MUTE)), conv[k].count, conv[k].unread);
         sb_str(b, known && node.name[0] != '\0' ? node.name : last ? m->who : "");
@@ -335,18 +362,9 @@ static void state_net(sbuf_t *b, mesh_net_t net, const mesh_svc_stat_t *st, mesh
     free(conv);
 }
 
-static int get_state(sbuf_t *b)
+static void state_dev(sbuf_t *b, const dev_cfg_t *d, const mesh_svc_stat_t *stat)
 {
-    mesh_msg_t *m = heap_caps_malloc(sizeof(*m), MALLOC_CAP_SPIRAM);
-    dev_cfg_t *d = heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
-    if (m == NULL || d == NULL) {
-        free(m);
-        free(d);
-        return fail(b, 500, "Brak pamięci");
-    }
-    dev_cfg_get(d);
-    mesh_svc_stat_t st;
-    mesh_svc_get(&st);
+    const mesh_svc_stat_t st = *stat;
     mesh_trace_t tr;
     mesh_svc_trace(&tr);
     sb_addf(b, "{\"boot\":%u,\"build\":\"%02x%02x%02x%02x\",\"version\":\"%s\",\"now\":%lld,\"up\":%lld,\"setup\":%s,\"radio\":%s,\"ver\":%u,\"msg_ver\":%u,\"pk\":%u,",
@@ -354,7 +372,12 @@ static int get_state(sbuf_t *b)
             esp_app_get_description()->app_elf_sha256[2], esp_app_get_description()->app_elf_sha256[3], esp_app_get_description()->version, (long long)time(NULL), (long long)(esp_timer_get_time() / 1000000),
             B(d->setup_done), B(st.radio), (unsigned)mesh_svc_version(), (unsigned)(mesh_svc_msg_version() + mesh_store_version()),
             (unsigned)mesh_svc_packet_last());
-    sb_addf(b, "\"lang\":\"%s\",", dev_lang(d));
+    sb_addf(b, "\"lang\":\"%s\",\"radar\":%s,\"ap_open\":%s,", dev_lang(d), B(mesh_scan_on()), B(d->ap_pass[0] == '\0'));
+    bool spam;
+    uint8_t find;
+    int level;
+    mesh_store_spam_mode(&spam, &find, &level);
+    sb_addf(b, "\"spam\":{\"on\":%s,\"v\":%u},", B(spam), (unsigned)mesh_store_spam_crc());
     sb_addf(b, "\"tx\":%s,\"air_ms\":%u,\"air_limit\":%u,\"nerd\":%s,\"tiles\":%s,\"pin\":%s,\"host\":\"%s\",\"trace\":%s,", B(d->country[0] != '\0'),
             (unsigned)st.air_ms, (unsigned)st.air_limit_ms, B(d->nerd), B(d->tiles), B(d->pin[0] != '\0'), d->host, B(tr.waiting));
     double lat;
@@ -373,6 +396,23 @@ static int get_state(sbuf_t *b)
         sb_add(b, ",");
     }
     add_net(b);
+    sb_add(b, ",");
+    ble_json(b);
+}
+
+static int get_state(sbuf_t *b)
+{
+    mesh_msg_t *m = heap_caps_malloc(sizeof(*m), MALLOC_CAP_SPIRAM);
+    dev_cfg_t *d = heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
+    if (m == NULL || d == NULL) {
+        free(m);
+        free(d);
+        return fail(b, 500, "Brak pamięci");
+    }
+    dev_cfg_get(d);
+    mesh_svc_stat_t st;
+    mesh_svc_get(&st);
+    state_dev(b, d, &st);
     sb_add(b, ",\"nets\":[");
     for (int i = 0; i < MESH_NETS; i++) {
         sb_add(b, i ? "," : "");
@@ -467,7 +507,7 @@ static int get_search(const char *q, sbuf_t *b)
         uint32_t uids[50];
         const int n = mesh_store_search((mesh_net_t)net, text, 0, uids, 50);
         for (int i = 0; i < n; i++) {
-            if (mesh_svc_message((mesh_net_t)net, uids[i], m)) {
+            if (mesh_svc_message((mesh_net_t)net, uids[i], m) && !mesh_store_hides(m->marks)) {
                 sb_addf(b, "%s{\"net\":\"%s\",\"m\":", k++ ? "," : "", NET_ID[net]);
                 msg_json(b, (mesh_net_t)net, m, true);
                 sb_add(b, "}");
@@ -480,6 +520,15 @@ static int get_search(const char *q, sbuf_t *b)
 }
 
 // --- Nodes ---
+
+static void mac_json(sbuf_t *b, const uint8_t mac[6])
+{
+    static const uint8_t none[6];
+    if (memcmp(mac, none, 6) != 0) {
+        sb_add(b, ",\"mac\":");
+        sb_hex(b, mac, 6);
+    }
+}
 
 static void node_json(sbuf_t *b, mesh_net_t net, const mesh_node_t *n)
 {
@@ -506,6 +555,7 @@ static void node_json(sbuf_t *b, mesh_net_t net, const mesh_node_t *n)
         sb_add(b, ",\"pub\":");
         sb_hex(b, n->key, 32);
     }
+    mac_json(b, n->mac);
     if (n->rssi != 0) {
         sb_addf(b, ",\"snr\":%d,\"rssi\":%d", n->snr, n->rssi);
     }
@@ -572,6 +622,167 @@ static int get_nodes(const char *q, sbuf_t *b)
     return 200;
 }
 
+// --- For the phone app: only what it has not got yet ---
+
+// A message with the key of its conversation, which stays the same when channels move or go away.
+static void log_msg(sbuf_t *b, mesh_net_t net, const mesh_msg_t *m)
+{
+    sb_addf(b, "{\"k\":\"%s:%08x\"", m->direct ? "dm" : "ch", (unsigned)(m->direct ? m->peer : mesh_store_conv(m)));
+    if (!m->direct) {
+        sb_add(b, ",\"cn\":");
+        sb_str(b, m->chan_name);
+    }
+    if (m->marks & SPAM_AUTO) {
+        sb_addf(b, ",\"sa\":%u", m->marks & SPAM_AUTO);    // what the filter found, whether it is on now or not
+    }
+    sb_add(b, ",\"m\":");
+    msg_json(b, net, m, false);
+    sb_add(b, "}");
+}
+
+// Messages older than `before` (0: from the newest) and newer than `since`, newest first.
+static void log_part(sbuf_t *b, mesh_net_t net, uint32_t before, uint32_t since, int max)
+{
+    uint32_t uids[101];
+    max = max < 1 ? 1 : max > 100 ? 100 : max;
+    mesh_msg_t *m = heap_caps_malloc(sizeof(*m), MALLOC_CAP_SPIRAM);
+    const int n = m != NULL ? mesh_store_search(net, "", before, uids, max + 1) : 0;
+    b->bad = b->bad || m == NULL;
+    sb_add(b, "\"msgs\":[");
+    int i = 0;
+    for (int k = 0; i < n && i < max && uids[i] > since; i++) {
+        if (mesh_svc_message(net, uids[i], m)) {
+            sb_add(b, k++ ? "," : "");
+            log_msg(b, net, m);
+        }
+    }
+    sb_addf(b, "],\"more\":%s", B(i == max && n > max && uids[i] > since));
+    free(m);
+}
+
+static int get_log(const char *q, sbuf_t *b)
+{
+    char v[8];
+    mesh_net_t net;
+    if (!param(q, "net", v, sizeof(v)) || !net_of(v, &net)) {
+        return fail(b, 400, "Nie ma takiej sieci");
+    }
+    sb_add(b, "{");
+    log_part(b, net, param_u(q, "before", 0), param_u(q, "since", 0), (int)param_u(q, "n", 100));
+    sb_add(b, "}");
+    return 200;
+}
+
+// What the owner deleted, here or with another phone. After the messages: one deleted in between is then told too.
+static void gone_json(sbuf_t *b, uint32_t since)
+{
+#define SYNC_GONE (2 * MESH_GONE_SECTOR)
+    mesh_gone_t *g = heap_caps_malloc(SYNC_GONE * sizeof(*g), MALLOC_CAP_SPIRAM);
+    if (g == NULL) {
+        b->bad = true;
+        return;
+    }
+    bool more;
+    const int n = mesh_store_gone(&since, g, SYNC_GONE, &more);
+    // Apart from what was deleted: an older app would delete these.
+    sb_add(b, ",\"spam_found\":[");
+    for (int i = 0, k = 0; i < n; i++) {
+        if (g[i].spam) {
+            sb_addf(b, "%s[\"%s\",%u,%u]", k++ ? "," : "", NET_ID[g[i].net], (unsigned)g[i].uid, g[i].found);
+        }
+    }
+    sb_add(b, "],\"gone\":[");
+    for (int i = 0, k = 0; i < n; i++) {
+        if (g[i].spam) {
+            continue;
+        }
+        sb_addf(b, "%s[\"%s\",%u", k++ ? "," : "", NET_ID[g[i].net], (unsigned)g[i].uid);
+        if (g[i].conv) {
+            sb_addf(b, ",\"%s:%08x\"", g[i].direct ? "dm" : "ch", (unsigned)g[i].key);
+        }
+        sb_add(b, "]");
+    }
+    sb_addf(b, "],\"d\":%u,\"d_more\":%s", (unsigned)since, B(more));
+    free(g);
+}
+
+// sync?boot=B&n=V&d=D&mt=U&mc=U&mto=U.U&mco=U.U: the start of the device, the newest node change and
+// the last deletion the app knows, its newest message of each network, and its own messages whose fate is still open.
+static int get_sync(const char *q, sbuf_t *b)
+{
+#define SYNC_MSGS  30
+#define SYNC_NODES 100
+    dev_cfg_t *d = heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
+    mesh_conv_t *conv = heap_caps_malloc(64 * sizeof(*conv), MALLOC_CAP_SPIRAM);
+    sync_node_t *change = heap_caps_malloc(SYNC_NODES * sizeof(*change), MALLOC_CAP_SPIRAM);
+    mesh_msg_t *m = heap_caps_malloc(sizeof(*m), MALLOC_CAP_SPIRAM);
+    mesh_net_cfg_t *cfg[MESH_NETS] = {net_cfg(MESH_MT), net_cfg(MESH_MC)};
+    b->bad = d == NULL || conv == NULL || change == NULL || m == NULL || cfg[0] == NULL || cfg[1] == NULL;
+    if (!b->bad) {
+        dev_cfg_get(d);
+        uint32_t crc = esp_rom_crc32_le(0, (const uint8_t *)d, sizeof(*d));
+        for (int net = 0; net < MESH_NETS; net++) {
+            crc = esp_rom_crc32_le(crc, (const uint8_t *)cfg[net], sizeof(*cfg[net]));
+        }
+        mesh_svc_stat_t st;
+        mesh_svc_get(&st);
+        state_dev(b, d, &st);
+        sb_addf(b, ",\"cfg\":%u,\"nets\":[", (unsigned)crc);
+        for (int net = 0; net < MESH_NETS; net++) {
+            sb_add(b, net ? "," : "");
+            state_radio(b, (mesh_net_t)net, &st, cfg[net]);
+            sb_addf(b, ",\"last\":%u,", (unsigned)mesh_store_last_uid((mesh_net_t)net));
+            log_part(b, (mesh_net_t)net, 0, param_u(q, NET_ID[net], 0), SYNC_MSGS);
+            sb_add(b, ",\"own\":[");
+            char own[128];
+            char *next = param(q, net == MESH_MT ? "mto" : "mco", own, sizeof(own)) ? own : NULL;
+            for (int k = 0; next != NULL && *next != '\0';) {
+                const uint32_t uid = (uint32_t)strtoul(next, &next, 10);
+                next += *next == '.' ? 1 : (ptrdiff_t)strlen(next);
+                if (mesh_svc_message((mesh_net_t)net, uid, m)) {
+                    sb_add(b, k++ ? "," : "");
+                    log_msg(b, (mesh_net_t)net, m);
+                }
+            }
+            sb_add(b, "],\"reads\":[");
+            const int n = mesh_store_convs((mesh_net_t)net, conv, 64);
+            for (int i = 0; i < n; i++) {
+                sb_addf(b, "%s[\"%s:%08x\",%u]", i ? "," : "", conv[i].direct ? "dm" : "ch", (unsigned)conv[i].key, (unsigned)conv[i].read_uid);
+            }
+            sb_add(b, "]}");
+        }
+        bool full;
+        bool more;
+        uint32_t since = param_u(q, "boot", 0) == s_boot_id ? param_u(q, "n", 0) : 0;
+        const int n = sync_nodes(since, change, SYNC_NODES, &full, &more);
+        sb_add(b, "],\"nodes\":[");
+        for (int i = 0; i < n; i++) {
+            mesh_node_t node;
+            since = change[i].ver;
+            sb_addf(b, "%s[\"%s\",", i ? "," : "", NET_ID[change[i].net]);
+            if (!change[i].gone && mesh_svc_node((mesh_net_t)change[i].net, change[i].id, &node)) {
+                node_json(b, (mesh_net_t)change[i].net, &node);
+            } else {
+                sb_addf(b, "\"%08x\"", (unsigned)change[i].id);
+            }
+            sb_add(b, "]");
+        }
+        sb_addf(b, "],\"n\":%u,\"full\":%s,\"rest\":%s", (unsigned)since, B(full), B(more));
+        char d_at[12];
+        if (param(q, "d", d_at, sizeof(d_at))) {
+            gone_json(b, (uint32_t)strtoul(d_at, NULL, 10));
+        }
+        sb_add(b, "}");
+    }
+    free(d);
+    free(conv);
+    free(change);
+    free(m);
+    free(cfg[0]);
+    free(cfg[1]);
+    return 200;
+}
+
 // --- For the curious ---
 
 static int get_packets(const char *q, sbuf_t *b)
@@ -587,14 +798,53 @@ static int get_packets(const char *q, sbuf_t *b)
             continue;
         }
         sb_addf(b, "%s{\"seq\":%u,\"t\":%u,\"up\":%u,\"net\":\"%s\",\"tx\":%s,\"st\":%u,\"port\":%d,\"air\":%u,\"snr\":%.1f,\"rssi\":%d,\"cfo\":%.0f,"
-                   "\"cr\":%u,\"sf\":%u,\"pre\":%u,\"d\":", k++ ? "," : "", (unsigned)p->seq, (unsigned)p->time, (unsigned)p->up_ms, NET_ID[p->net],
-                B(p->tx), p->state, p->port, (unsigned)p->air_ms, (double)p->snr, p->rssi, (double)p->cfo_hz, p->cr, p->sf, p->preamble);
+                   "\"cr\":%u,\"sf\":%u,\"bw\":%u,\"p\":%d,\"pre\":%u,\"d\":", k++ ? "," : "", (unsigned)p->seq, (unsigned)p->time, (unsigned)p->up_ms, NET_ID[p->net],
+                B(p->tx), p->state, p->port, (unsigned)p->air_ms, (double)p->snr, p->rssi, (double)p->cfo_hz, p->cr, p->sf, (unsigned)p->bw_hz, p->preset,
+                p->preamble);
         sb_hex(b, p->data, p->len);
         sb_add(b, "}");
     }
     free(p);
     sb_add(b, "]}");
     return 200;
+}
+
+// Which profiles are used around here (mesh_scan.h).
+static int get_radar(sbuf_t *b)
+{
+    mesh_scan_t *r = heap_caps_malloc(sizeof(*r), MALLOC_CAP_SPIRAM);
+    if (r == NULL) {
+        return fail(b, 503, "Brak pamięci, spróbuj za chwilę");
+    }
+    mesh_scan_get(r);
+    sb_addf(b, "{\"on\":%s,\"held\":%s,\"run_s\":%u,\"left_s\":%u,\"max_nodes\":%d,\"rows\":[", B(r->on), B(r->held), (unsigned)r->run_s, (unsigned)r->left_s,
+            MESH_SCAN_NODES);
+    for (int i = 0; i < MESH_SCAN_ROWS; i++) {
+        const mesh_scan_row_t *t = &r->row[i];
+        sb_addf(b, "%s{\"p\":%d,\"now\":%s,\"s\":%u,\"n\":%u,\"bad\":%u,\"air\":%u,\"open\":%u,\"nodes\":%u,\"direct\":%u,\"chans\":%u,\"last\":%d", i ? "," : "",
+                i < MESH_PRESETS ? i : -1, B(t->now), (unsigned)t->listened_s, (unsigned)t->packets, (unsigned)t->bad, (unsigned)t->air_ms,
+                (unsigned)t->open, t->nodes, t->direct, t->chans, (int)t->last_s);
+        if (t->packets > 0) {
+            sb_addf(b, ",\"snr\":%d,\"rssi\":%d", t->snr, t->rssi);
+        }
+        sb_add(b, "}");
+    }
+    free(r);
+    sb_add(b, "]}");
+    return 200;
+}
+
+static int post_radar(const cJSON *j, sbuf_t *b)
+{
+    const int minutes = (int)num_of(j, "minutes", 0);       // 0 ends it
+    if (minutes < 0 || minutes > 24 * 60) {
+        return fail(b, 400, "Wartość spoza zakresu");
+    }
+    if (minutes > 0 && !mesh_svc_radio_ok()) {
+        return fail(b, 503, mesh_svc_tx_text(MESH_TX_NO_RADIO));
+    }
+    mesh_scan_start(minutes);
+    return done(b);
 }
 
 // Where the processor's time goes, since the last question but at least a second: both cores (all but
@@ -862,7 +1112,8 @@ static int get_cfg(sbuf_t *b)
     for (int i = 0; i < mesh_svc_preset_count(); i++) {
         lr_lora_cfg_t l;
         const char *name = mesh_svc_preset(i, &l);
-        sb_addf(b, "%s{\"name\":\"%s\",\"sf\":%u,\"bw\":%u}", i ? "," : "", name, l.sf, (unsigned)l.bw_hz);
+        sb_addf(b, "%s{\"name\":\"%s\",\"sf\":%u,\"bw\":%u,\"cr\":%u,\"freq\":%u}", i ? "," : "", name, l.sf, (unsigned)l.bw_hz, l.cr + 4,
+                (unsigned)l.freq_hz);
     }
     sb_add(b, "],\"nets\":[");
     for (int net = 0; net < MESH_NETS; net++) {
@@ -888,8 +1139,9 @@ static int get_cfg(sbuf_t *b)
         for (int i = 0; i < c->nchan; i++) {
             sb_addf(b, "%s{\"name\":", i ? "," : "");
             sb_str(b, mesh_svc_chan_name((mesh_net_t)net, i));
-            sb_addf(b, ",\"own\":%s,\"hash\":%u,\"open\":%s,\"mute\":%s,\"key\":", B(c->chan[i].name[0] != '\0'), mesh_svc_chan_hash((mesh_net_t)net, i),
-                    B(chan_open((mesh_net_t)net, c, i)), B((c->mute >> i) & 1));
+            sb_addf(b, ",\"own\":%s,\"hash\":%u,\"open\":%s,\"mute\":%s,\"mute2\":%s,\"k\":\"%08x\",\"k2\":\"%08x\",\"key\":", B(c->chan[i].name[0] != '\0'),
+                    mesh_svc_chan_hash((mesh_net_t)net, i), B(chan_open((mesh_net_t)net, c, i)), B((c->mute >> i) & 1), B((c->mute2 >> i) & 1),
+                    (unsigned)mesh_svc_chan_key((mesh_net_t)net, i), slots((mesh_net_t)net) == 2 ? (unsigned)mesh_svc_chan_key((mesh_net_t)net, MESH_CHANS_MAX + i) : 0u);
             sb_hex(b, c->chan[i].key, c->chan[i].key_len);
             sb_add(b, "}");
         }
@@ -1003,9 +1255,11 @@ static int post_dev_cfg(const cJSON *j, sbuf_t *b)
         wifi = true;
     }
     if (has(j, "ap_pass")) {
-        const size_t n = strlen(text_of(j, "ap_pass"));
-        if (n != 0 && (n < 8 || n > 63)) {
-            bad = "Hasło musi mieć od 8 do 63 znaków";
+        // There is no way back to an open network but the button on the device.
+        if (text_of(j, "ap_pass")[0] == '\0') {
+            bad = "Własna sieć musi mieć hasło";
+        } else if (!dev_pass_ok(text_of(j, "ap_pass"))) {
+            bad = "Hasło własnej sieci musi mieć od 12 do 63 znaków, w tym małą i dużą literę, cyfrę i znak specjalny, bez liter ze znakami";
         } else {
             strlcpy(d->ap_pass, text_of(j, "ap_pass"), sizeof(d->ap_pass));
         }
@@ -1015,8 +1269,8 @@ static int post_dev_cfg(const cJSON *j, sbuf_t *b)
         const size_t n = strlen(text_of(j, "pass"));
         if (text_of(j, "ssid")[0] == '\0' || strlen(text_of(j, "ssid")) > 32) {
             bad = "Wybierz sieć";
-        } else if (n != 0 && (n < 8 || n > 64)) {
-            bad = "Hasło sieci Wi-Fi ma od 8 do 63 znaków";
+        } else if (n != 0 && (n < 8 || n > 64 || (n == 64 && strspn(text_of(j, "pass"), "0123456789abcdefABCDEF") != 64))) {
+            bad = "Hasło sieci Wi-Fi ma od 8 do 63 znaków";     // 64 hexadecimal digits: the key itself
         } else {
             strlcpy(d->ssid, text_of(j, "ssid"), sizeof(d->ssid));
             strlcpy(d->pass, text_of(j, "pass"), sizeof(d->pass));
@@ -1061,7 +1315,17 @@ static int post_dev_cfg(const cJSON *j, sbuf_t *b)
     }
     d->tiles = has(j, "tiles") ? cJSON_IsTrue(cJSON_GetObjectItem(j, "tiles")) : d->tiles;
     d->nerd = has(j, "nerd") ? cJSON_IsTrue(cJSON_GetObjectItem(j, "nerd")) : d->nerd;
-    d->setup_done = d->setup_done || cJSON_IsTrue(cJSON_GetObjectItem(j, "setup_done"));
+    // Also a device that joins another network needs a password: its own network comes back when the other is gone.
+    const bool first = !d->setup_done && cJSON_IsTrue(cJSON_GetObjectItem(j, "setup_done"));
+    if (first && d->ap_pass[0] == '\0' && bad == NULL) {
+        bad = "Własna sieć musi mieć hasło";
+    }
+    d->setup_done = d->setup_done || first;
+    d->bt_off = has(j, "bt") ? !cJSON_IsTrue(cJSON_GetObjectItem(j, "bt")) : d->bt_off;
+    d->wifi_off = has(j, "wifi") ? !cJSON_IsTrue(cJSON_GetObjectItem(j, "wifi")) : d->wifi_off;
+    if (d->wifi_off && d->bt_off) {
+        bad = "Wi-Fi i Bluetooth nie mogą być wyłączone jednocześnie";
+    }
     if (bad != NULL) {
         free(d);
         return fail(b, 400, bad);
@@ -1072,7 +1336,13 @@ static int post_dev_cfg(const cJSON *j, sbuf_t *b)
         return fail(b, 500, "Nie udało się zapisać ustawień");
     }
     if (wifi) {
-        net_apply();
+        net_apply(first && has(j, "ssid"));     // whoever does this over our network wants to see whether it worked
+    }
+    if (cJSON_IsTrue(cJSON_GetObjectItem(j, "wifi"))) {
+        net_wake();
+    }
+    if (wifi || has(j, "bt")) {
+        ble_apply();                    // it is called as our own network is
     }
     return done(b);
 }
@@ -1149,14 +1419,15 @@ static int post_conv(const char *what, const cJSON *j, sbuf_t *b)
     if (strcmp(what, "delmsg") == 0) {
         return mesh_store_delete_msg(net, uid) ? done(b) : fail(b, 404, "Nie ma takiej wiadomości");
     }
-    if (!conv_of(net, text_of(j, "c"), &c)) {
+    const bool all = strcmp(what, "delconv") == 0;
+    if (!(all && conv_key(text_of(j, "k"), &c)) && !conv_of(net, text_of(j, "c"), &c)) {
         return fail(b, 400, "Nie ma takiej rozmowy");
     }
     if (strcmp(what, "read") == 0) {
         mesh_svc_mark_read(net, c.direct, c.key);
         return done(b);
     }
-    return mesh_store_delete_conv(net, c.direct, c.key) ? done(b) : fail(b, 500, "Nie udało się usunąć rozmowy");
+    return mesh_store_delete_conv(net, c.direct, c.key, (uint32_t)num_of(j, "upto", 0)) ? done(b) : fail(b, 500, "Nie udało się usunąć rozmowy");
 }
 
 static int post_node(const cJSON *j, sbuf_t *b)
@@ -1188,6 +1459,150 @@ static int post_node(const cJSON *j, sbuf_t *b)
         }
     }
     return fail(b, 400, "Nie ma takiej czynności");
+}
+
+// --- Spam filter ---
+
+static const char *const RULE_ID[] = {"", "block", "allow", "block_name", "allow_name", "block_word"};
+
+// spam?caught=1: the settings and the owner's list, and with caught also who sent what is hidden now.
+static int get_spam(const char *q, sbuf_t *b)
+{
+#define CAUGHT_MAX 150
+    spam_cfg_t *c = heap_caps_malloc(sizeof(*c), MALLOC_CAP_SPIRAM);
+    if (c == NULL) {
+        return fail(b, 503, "Brak pamięci, spróbuj za chwilę");
+    }
+    mesh_store_spam_get(c);
+    sb_addf(b, "{\"on\":%s,\"find\":%u,\"level\":%u,\"flood\":%d,\"max\":%d,\"list\":[", B(c->on), c->find, c->level, spam_flood(c->level), SPAM_RULES_MAX);
+    for (int i = 0; i < c->count; i++) {
+        const spam_rule_t *r = &c->rule[i];
+        sb_addf(b, "%s{\"k\":\"%s\"", i ? "," : "", RULE_ID[r->kind]);
+        if (r->kind == SPAM_BLOCK || r->kind == SPAM_ALLOW) {
+            sb_addf(b, ",\"net\":\"%s\",\"id\":\"%08x\"", NET_ID[r->net], (unsigned)r->id);
+            mac_json(b, r->mac);
+        }
+        sb_add(b, ",\"t\":");
+        sb_str(b, r->text);
+        sb_add(b, "}");
+    }
+    free(c);
+    sb_add(b, "]");
+    if (param_u(q, "caught", 0) != 0) {
+        mesh_caught_t *g = heap_caps_malloc(CAUGHT_MAX * sizeof(*g), MALLOC_CAP_SPIRAM);
+        if (g == NULL) {
+            return fail(b, 503, "Brak pamięci, spróbuj za chwilę");
+        }
+        int all;
+        const int n = mesh_store_caught(g, CAUGHT_MAX, &all);
+        sb_addf(b, ",\"hidden\":%d,\"caught\":[", all);
+        for (int i = 0; i < n; i++) {
+            sb_addf(b, "%s{\"net\":\"%s\",\"dm\":%s,\"id\":\"%08x\",\"sp\":%u,\"n\":%d,\"t\":%u,\"who\":", i ? "," : "", NET_ID[g[i].net], B(g[i].direct),
+                    (unsigned)g[i].id, g[i].marks, g[i].count, (unsigned)g[i].time);
+            sb_str(b, g[i].who);
+            sb_add(b, ",\"text\":");
+            sb_str(b, g[i].text);
+            if (g[i].via != 0) {
+                sb_addf(b, ",\"via\":\"%0*x\"", (int)(g[i].via >> 24) * 2, (unsigned)(g[i].via & 0xFFFFFF));
+            }
+            sb_add(b, "}");
+        }
+        free(g);
+        sb_add(b, "]");
+    }
+    sb_add(b, "}");
+    return 200;
+}
+
+typedef struct {
+    const cJSON *j;
+    const char *bad;
+} spam_job_t;
+
+static const char *spam_rule_from(const cJSON *j, spam_rule_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    for (int i = 1; i < (int)(sizeof(RULE_ID) / sizeof(RULE_ID[0])); i++) {
+        r->kind = strcmp(text_of(j, "k"), RULE_ID[i]) == 0 ? (uint8_t)i : r->kind;
+    }
+    mesh_net_t net = MESH_MT;
+    const bool sender = r->kind == SPAM_BLOCK || r->kind == SPAM_ALLOW;
+    if (r->kind == 0 || (sender && !net_of(text_of(j, "net"), &net)) || !copy_text(r->text, sizeof(r->text), text_of(j, "t"))) {
+        return "Wartość spoza zakresu";
+    }
+    r->net = (uint8_t)net;
+    r->id = sender ? (uint32_t)strtoul(text_of(j, "id"), NULL, 16) : 0;
+    for (int i = 0; i < 6 && sender && strlen(text_of(j, "mac")) == 12; i++) {
+        unsigned v;
+        r->mac[i] = sscanf(text_of(j, "mac") + 2 * i, "%2x", &v) == 1 ? (uint8_t)v : 0;
+    }
+    return NULL;
+}
+
+// Adds and takes away, one or more at a time.
+static void spam_rules(spam_cfg_t *c, const cJSON *list, bool add, spam_job_t *job)
+{
+    const cJSON *one = cJSON_IsArray(list) ? list->child : list;
+    for (; one != NULL && job->bad == NULL; one = cJSON_IsArray(list) ? one->next : NULL) {
+        spam_rule_t r;
+        job->bad = spam_rule_from(one, &r);
+        if (job->bad != NULL) {
+            return;
+        }
+        if (!add) {
+            spam_drop(c, &r);
+            continue;
+        }
+        mesh_node_t node;
+        const bool known = r.id != 0 && mesh_svc_node((mesh_net_t)r.net, r.id, &node);
+        static const uint8_t none[6];
+        if (known) {
+            memcpy(r.mac, memcmp(node.mac, none, 6) != 0 ? node.mac : r.mac, 6);
+            if (r.text[0] == '\0') {
+                strlcpy(r.text, node.name, sizeof(r.text));
+            }
+        }
+        const spam_put_t put = spam_put(c, &r);
+        if (put != SPAM_PUT) {
+            job->bad = put == SPAM_PUT_FULL ? "Lista filtra jest pełna: najwyżej 100 wpisów"
+                       : r.kind == SPAM_BLOCK || r.kind == SPAM_ALLOW ? "Podaj numer węzła, a w MeshCore klucz albo nazwę" : "Wpisz co najmniej 3 znaki";
+        }
+    }
+}
+
+static bool spam_edit(spam_cfg_t *c, void *arg)
+{
+    spam_job_t *job = arg;
+    const cJSON *j = job->j;
+    c->on = has(j, "on") ? cJSON_IsTrue(cJSON_GetObjectItem(j, "on")) : c->on;
+    c->find = (uint8_t)num_of(j, "find", c->find) & SPAM_AUTO;
+    const int level = (int)num_of(j, "level", c->level);
+    if (level < 0 || level > 2) {
+        job->bad = "Wartość spoza zakresu";
+        return false;
+    }
+    c->level = (uint8_t)level;
+    if (has(j, "del")) {
+        spam_rules(c, cJSON_GetObjectItem(j, "del"), false, job);
+    }
+    if (has(j, "add")) {
+        spam_rules(c, cJSON_GetObjectItem(j, "add"), true, job);
+        // One device may be on the list of nodes under more than one number.
+        mesh_node_t *list = job->bad == NULL ? heap_caps_malloc(MESH_NODES_MAX * sizeof(*list), MALLOC_CAP_SPIRAM) : NULL;
+        const int n = list != NULL ? mesh_svc_nodes(MESH_MT, list, MESH_NODES_MAX) : 0;
+        for (int i = 0; i < n; i++) {
+            spam_follow(c, MESH_MT, list[i].id, list[i].mac, list[i].name);
+        }
+        free(list);
+    }
+    return job->bad == NULL;
+}
+
+static int post_spam(const cJSON *j, sbuf_t *b)
+{
+    spam_job_t job = {.j = j};
+    const bool ok = mesh_svc_spam_change(spam_edit, &job);
+    return ok ? done(b) : fail(b, job.bad != NULL ? 400 : 500, job.bad != NULL ? job.bad : "Nie udało się zapisać ustawień");
 }
 
 // --- PIN ---
@@ -1235,11 +1650,19 @@ bool api_token_ok(const char *token)
 
 static int post_login(const cJSON *j, sbuf_t *b)
 {
-    static int wrong;
-    static int64_t blocked_until;
+    // After five wrong ones everybody waits half a minute, after the next five twice as long, up to eight
+    // minutes: four digits would be found in hours otherwise. The servers of the page and of Bluetooth come
+    // here from tasks of their own.
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    static int wrong, rounds;
+    static int64_t blocked_until, wrong_at;
     const int64_t now = esp_timer_get_time();
-    if (now < blocked_until) {
-        return fail(b, 429, "Za dużo prób. Odczekaj pół minuty.");
+    portENTER_CRITICAL(&mux);
+    const bool blocked = now < blocked_until;
+    const bool briefly = rounds <= 1;
+    portEXIT_CRITICAL(&mux);
+    if (blocked) {
+        return fail(b, 429, briefly ? "Za dużo prób. Odczekaj pół minuty." : "Za dużo prób. Odczekaj kilka minut.");
     }
     dev_cfg_t *d = heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
     if (d == NULL) {
@@ -1248,13 +1671,20 @@ static int post_login(const cJSON *j, sbuf_t *b)
     dev_cfg_get(d);
     if (!same_text(text_of(j, "pin"), d->pin)) {
         free(d);
+        portENTER_CRITICAL(&mux);
+        rounds = now - wrong_at > 3600 * 1000000LL ? 0 : rounds;
+        wrong_at = now;
         if (++wrong >= 5) {
             wrong = 0;
-            blocked_until = now + 30000000;
+            blocked_until = now + (30000000LL << (rounds < 4 ? rounds : 4));
+            rounds++;
         }
+        portEXIT_CRITICAL(&mux);
         return fail(b, 403, "Zły PIN");
     }
-    wrong = 0;
+    portENTER_CRITICAL(&mux);
+    wrong = rounds = 0;
+    portEXIT_CRITICAL(&mux);
     char t[33];
     token_make(d, t);
     free(d);
@@ -1306,6 +1736,7 @@ static void restart_task(void *arg)
 {
     vTaskDelay(pdMS_TO_TICKS(900));
     if (arg != NULL) {
+        ble_forget_now();
         mesh_svc_wipe();
     } else {
         mesh_svc_flush();
@@ -1354,6 +1785,12 @@ static int post(const char *what, const cJSON *j, sbuf_t *b)
     if (strcmp(what, "chan") == 0) {
         return post_chan(j, b);
     }
+    if (strcmp(what, "spam") == 0) {
+        return post_spam(j, b);
+    }
+    if (strcmp(what, "radar") == 0) {
+        return post_radar(j, b);
+    }
     if (strcmp(what, "announce") == 0) {
         mesh_net_t net;
         if (!net_of(text_of(j, "net"), &net)) {
@@ -1363,6 +1800,18 @@ static int post(const char *what, const cJSON *j, sbuf_t *b)
     }
     if (strcmp(what, "position") == 0) {
         return sent(b, mesh_svc_send_position());
+    }
+    if (strcmp(what, "wifi/wake") == 0) {
+        net_wake();
+        return done(b);
+    }
+    if (strcmp(what, "bt/pair") == 0) {
+        ble_pair_open();
+        return done(b);
+    }
+    if (strcmp(what, "bt/forget") == 0) {
+        ble_forget();
+        return done(b);
     }
     if (strcmp(what, "wifi/release") == 0) {
         net_ap_release();
@@ -1411,7 +1860,8 @@ int api_handle(const api_req_t *r, sbuf_t *out)
     static const struct { const char *path; int (*plain)(sbuf_t *); int (*query)(const char *, sbuf_t *); } gets[] = {
         {"state", get_state, NULL}, {"msgs", NULL, get_msgs}, {"search", NULL, get_search}, {"nodes", NULL, get_nodes},
         {"packets", NULL, get_packets}, {"stats", get_stats, NULL}, {"spectrum", get_spectrum, NULL}, {"trace", get_trace, NULL},
-        {"cfg", get_cfg, NULL}, {"scan", get_scan, NULL}, {"identity", get_identity, NULL},
+        {"cfg", get_cfg, NULL}, {"scan", get_scan, NULL}, {"radar", get_radar, NULL}, {"identity", get_identity, NULL}, {"sync", NULL, get_sync},
+        {"log", NULL, get_log}, {"spam", NULL, get_spam},
     };
     int status = 404;
     if (!mesh_svc_ready()) {

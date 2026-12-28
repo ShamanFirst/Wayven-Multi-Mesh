@@ -8,6 +8,7 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -390,6 +391,7 @@ static void radio_task(void *arg)
     int prev_err = 0;
     unsigned stream_visits = 0;
     bool relook = false;                        // the last look found no memory: look again
+    esp_task_wdt_add(NULL);
     while (true) {
         if (s_call_fn != NULL) {
             s_call_fn(s_call_arg);
@@ -408,10 +410,12 @@ static void radio_task(void *arg)
             }
         }
         if (!bus || !s_want_stream) {
+            esp_task_wdt_reset();
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
             continue;
         }
         if (!s_stat.streaming) {
+            esp_task_wdt_reset();
             if (esp_timer_get_time() < retry_at) {
                 ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
                 continue;
@@ -451,6 +455,7 @@ static void radio_task(void *arg)
         const bool looked = last_visit == 0 || visit % LEVEL_EVERY == 0 || relook;
         relook = false;
         if (looked) {
+            esp_task_wdt_reset();               // not on every visit: there are 3000 a second
             mark_us = esp_timer_get_time();
             lr2021_take_error();
             level = lr2021_fifo_level();

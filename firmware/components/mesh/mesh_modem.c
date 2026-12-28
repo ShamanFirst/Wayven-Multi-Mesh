@@ -1,15 +1,19 @@
 #include "mesh_modem.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "lora_limit.h"
+#include "mesh_plan.h"
 #include "mesh_radio.h"
 
 #define MODEM_PRIO  5
@@ -19,60 +23,86 @@
 #define ROUND       8               // steps before the lag is looked at again
 #define GIVE_UP     (MESH_RING_PAIRS - 12288)   // this far behind, the samples are about to be overwritten
 #define START_MS    8000
-#define SECOND_LATE 32000           // samples SECOND may be behind FRONT
+#define WORK_US     50000           // SECOND works at most this long without a pause for the pages
 #define SECOND_KEEP 12000           // internal RAM SECOND leaves on top of the others' share
-#define SLOW_SF     10
 #define BIG         16384           // sample rings and the sums of slow profiles go to PSRAM
 
 static const char *TAG = "mesh_modem";
 
-// Three tasks. FRONT turns the radio's stream into Meshtastic's channel, for both of its profiles, and
-// decodes one; SECOND decodes the other. FRONT shares its core with the radio's own task, which needs
-// 40 % of it: a slow profile (SLOW_SF and up) does not keep up there and goes to SECOND, also when it
-// is the only one. MeshCore's task has its own front end.
-enum { FRONT, MC, SECOND, TASKS };
+// Three tasks. FRONT and SECOND receive Meshtastic as mesh_plan.c shares it out; MC has MeshCore's
+// channel and decoder and nothing to do with the plan. FRONT is on the core of the radio's own task.
+enum { FRONT = PLAN_FRONT, SECOND = PLAN_SECOND, MC, TASKS };
+_Static_assert(TASKS == MESH_WORKERS, "one number for each task");
 static const BaseType_t CORE[TASKS] = {[FRONT] = 1, [MC] = 0, [SECOND] = 0};
-static const char *const NAME[TASKS] = {"modem_mt", "modem_mc", "modem_mt2"};
+static const char *const NAME[TASKS] = {[FRONT] = "modem_mt", [MC] = "modem_mc", [SECOND] = "modem_mt2"};
+
+// A channel after its front end. The task of the front end fills the ring; decoders of either task read it.
+typedef struct {
+    volatile bool on;
+    uint8_t task;
+    bool limits;                    // chirps of the wide channel run through this one
+    lora_fe_t *fe;
+    lora_limit_t limit;
+    int ratio;                      // stream samples per channel sample
+    float off_hz;                   // the front end is tuned this far below the channel
+    int payer;                      // the decoder whose load includes the front end, -1 none
+    lora_s8_t *buf;
+    uint32_t size;                  // samples, a power of two
+    uint64_t head;                  // written so far (s_lock)
+    uint64_t base;                  // stream sample of the channel's sample 0 (s_lock)
+    uint32_t gen;                   // goes up with every jump (s_lock)
+} lane_t;
 
 typedef struct {
     int task;
-    int id;                         // the receiver it decodes for (mesh_rx_t), -1 none
-    int want_id;
-    lora_fe_t *fe;
+    int id;                         // the receiver it decodes for (mesh_rx_t)
+    int lane;
     lora_rx_t *rx;                  // NULL: no decoder
     uint8_t rx_sf;                  // what rx has memory for
     lr_lora_cfg_t cfg;
-    lr_lora_cfg_t want;
-    volatile bool change;
-    volatile bool ready;            // of FRONT: the ring fills, with or without a decoder there
+    volatile bool used;             // the plan has it
+    volatile bool ready;
     volatile bool busy;             // a packet of this network is on the air
-    int ratio;                      // stream samples per channel sample
+    bool coarse;
+    uint8_t rx_coarse;              // what rx has memory for, too
     uint64_t base;                  // stream sample of the channel's sample 0
-    int64_t busy_us;                // since `since`, for the load
+    uint32_t gen;                   // of the lane, when it reads the other task's ring
+    int64_t spent_us;               // since `since`, for the load
     int64_t since;
-} chan_t;
+} dec_t;
 
-static chan_t s_chan[TASKS] = {[FRONT] = {.task = FRONT, .id = -1, .want_id = -1},
-                               [MC] = {.task = MC, .id = -1, .want_id = -1},
-                               [SECOND] = {.task = SECOND, .id = -1, .want_id = -1}};
+#define MC_LANE PLAN_LANES
+#define MC_DEC  PLAN_DECS
+#define LANES   (PLAN_LANES + 1)
+#define DECS    (PLAN_DECS + 1)
+static lane_t s_lane[LANES];
+// The rings of Meshtastic's channels are taken once, at the start: after a while the PSRAM has no free
+// piece of their size any more.
+static lora_s8_t *s_ring_long;
+static lora_s8_t *s_ring_short;
+static dec_t s_dec[DECS];
 static TaskHandle_t s_task[TASKS];
-static lr_lora_cfg_t s_profile[MESH_RXS];       // as set by the service (s_lock)
 
-// Meshtastic's channel after the front end. FRONT fills this ring, both decoders read it.
-static struct {
-    lora_s8_t *buf;
-    volatile uint32_t size;         // samples, a power of two
-    volatile uint32_t refused;      // a size there was no memory for
-    uint64_t head;                  // written so far (s_lock)
-    uint64_t base;                  // stream sample of sample 0 (s_lock)
-    uint32_t gen;                   // goes up with every jump and every new ring (s_lock)
-    SemaphoreHandle_t in_use;       // held by SECOND while it reads, by FRONT to change buf
-} s_wide;
+// What the service wants (s_lock).
+static lr_lora_cfg_t s_profile[MESH_RXS];
+static lr_lora_cfg_t s_scan[PLAN_DECS];
+static volatile int s_scan_n;
+static mesh_plan_t s_plan;
+static volatile uint32_t s_plan_no;             // goes up with every change of the plan
+static volatile bool s_mc_change;
+static volatile bool s_again;                   // the new plan is the old one: only the memory is to be shared anew
+
+// A new plan is put to work by FRONT, while SECOND stands still and has given its memory back: FRONT asks
+// for that with a number, SECOND answers with it and goes on when the third one follows.
+static atomic_uint s_stop_no;
+static atomic_uint s_stopped_no;
+static atomic_uint s_go_no;
+
 static mesh_modem_cb s_cb;
 // The decoder's tables are fast only in internal RAM; this much of it stays free for the others.
-static volatile size_t s_reserve = 132000;
-static volatile bool s_yield;       // SECOND gives its memory back: FRONT needs another decoder
-static volatile bool s_settled;     // Wi-Fi and the pages have what they need (mesh_modem_reserve)
+#define COMING      70000           // Wi-Fi and the pages take this much after the first decoders
+static volatile size_t s_reserve = 62000;
+static volatile bool s_settled;     // Wi-Fi and the pages have what they need
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static EXT_RAM_BSS_ATTR mesh_modem_stat_t s_stat;
 
@@ -84,18 +114,27 @@ static EXT_RAM_BSS_ATTR struct {
 } s_heard[HEARD_KEEP];
 static unsigned s_heard_next;
 
+static bool front_decodes(void)
+{
+    bool any = false;
+    for (int i = 0; i < PLAN_DECS; i++) {
+        any = any || (s_dec[i].used && s_dec[i].task == FRONT);
+    }
+    return any;
+}
+
 static void *alloc(size_t bytes)
 {
     const uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     void *p = NULL;
-    const size_t keep = s_reserve + (xTaskGetCurrentTaskHandle() == s_task[SECOND] && s_chan[FRONT].want_id >= 0 ? SECOND_KEEP : 0);
+    const size_t keep = s_reserve + (s_settled ? 0 : COMING) + (xTaskGetCurrentTaskHandle() == s_task[SECOND] && front_decodes() ? SECOND_KEEP : 0);
     if (bytes < BIG && heap_caps_get_free_size(internal) > bytes + keep) {
         p = heap_caps_aligned_alloc(64, bytes, internal);
     }
     return p != NULL ? p : heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM);
 }
 
-static void pair_check(const chan_t *c, uint64_t from, uint64_t to)
+static void pair_check(const dec_t *d, uint64_t from, uint64_t to)
 {
     bool pair = false;
     bool mixed = false;
@@ -103,12 +142,12 @@ static void pair_check(const chan_t *c, uint64_t from, uint64_t to)
     for (int i = 0; i < HEARD_KEEP; i++) {
         if (s_heard[i].to != 0 && from < s_heard[i].to && s_heard[i].from < to) {
             pair = true;
-            mixed = mixed || (s_heard[i].rx == MESH_RX_MC) != (c->id == MESH_RX_MC);
+            mixed = mixed || (s_heard[i].rx == MESH_RX_MC) != (d->id == MESH_RX_MC);
         }
     }
     s_heard[s_heard_next % HEARD_KEEP].from = from;
     s_heard[s_heard_next % HEARD_KEEP].to = to;
-    s_heard[s_heard_next++ % HEARD_KEEP].rx = (uint8_t)c->id;
+    s_heard[s_heard_next++ % HEARD_KEEP].rx = (uint8_t)d->id;
     if (pair) {
         s_stat.pairs++;
         s_stat.pairs_mixed += mixed;
@@ -119,180 +158,165 @@ static void pair_check(const chan_t *c, uint64_t from, uint64_t to)
 
 static void on_packet(const lora_packet_t *p, void *ctx)
 {
-    const chan_t *c = ctx;
-    const uint64_t from = c->base + p->start * (unsigned)c->ratio;
-    const uint64_t to = c->base + p->end * (unsigned)c->ratio;
+    const dec_t *d = ctx;
+    const unsigned ratio = (unsigned)s_lane[d->lane].ratio;
+    const uint64_t from = d->base + p->start * ratio;
+    const uint64_t to = d->base + p->end * ratio;
     if (p->crc_ok) {
-        pair_check(c, from, to);
+        pair_check(d, from, to);
     }
     if (s_cb != NULL) {
-        s_cb((mesh_rx_t)c->id, c->cfg.sf, p, mesh_radio_rssi(from, to));
+        s_cb(d->task, (mesh_rx_t)d->id, &d->cfg, p, mesh_radio_rssi(from, to));
     }
 }
 
-// Samples the decoder keeps: enough for the longest preamble it waits through.
-static uint32_t ring_of(uint8_t sf)
+// --- Channels ---
+
+static lora_s8_t *ring(uint32_t samples)
 {
-    return sf <= 8 ? 1u << 14 : 1u << (6 + sf);
+    lora_s8_t *buf = heap_caps_aligned_alloc(64, samples * sizeof(*buf), MALLOC_CAP_SPIRAM);
+    if (buf == NULL) {
+        ESP_LOGE(TAG, "no memory for %u samples", (unsigned)samples);
+    }
+    return buf;
 }
 
-// What the ring has to hold for both decoders; SECOND may also be SECOND_LATE behind.
-static uint32_t wide_need(void)
+// Gives channel i of the plan its ring.
+static void lane_ring(const mesh_plan_t *p, int i)
 {
-    const uint8_t second = s_chan[SECOND].want.sf;
-    uint32_t need = ring_of(s_chan[FRONT].want.sf);
-    while (second != 0 && need < lora_rx_depth(second) + SECOND_LATE) {
-        need *= 2;
-    }
-    return need;
+    const uint32_t need = p->lane[i].ring;
+    const uint32_t other = p->lanes > 1 ? p->lane[1 - i].ring : 0;
+    const bool longer = need > other || (need == other && i == 0);
+    s_lane[i].buf = longer ? s_ring_long : s_ring_short;
+    s_lane[i].size = s_lane[i].buf == NULL ? 0 : longer ? PLAN_RING_LONG : PLAN_RING_SHORT;
 }
 
-// Makes the ring longer when it has to be. It never gets shorter: after a while the PSRAM has no free
-// piece of this size any more. Short of memory the old length comes back. True when it is another ring now.
-static bool wide_ring(void)
+static void lane_open(lane_t *l, const plan_lane_t *want)
 {
-    const uint32_t need = wide_need();
-    if (need <= s_wide.size || need == s_wide.refused) {
-        return false;
+    l->task = want->task;
+    if (l->fe == NULL) {
+        l->fe = alloc(sizeof(*l->fe));
     }
-    xSemaphoreTake(s_wide.in_use, portMAX_DELAY);
-    heap_caps_free(s_wide.buf);
-    uint32_t size = need;
-    s_wide.buf = heap_caps_aligned_alloc(64, size * sizeof(*s_wide.buf), MALLOC_CAP_SPIRAM);
-    s_wide.refused = 0;
-    if (s_wide.buf == NULL && s_wide.size != 0) {
-        ESP_LOGE(TAG, "no memory for %u samples", (unsigned)need);
-        s_wide.refused = need;
-        size = s_wide.size;
-        s_wide.buf = heap_caps_aligned_alloc(64, size * sizeof(*s_wide.buf), MALLOC_CAP_SPIRAM);
-    }
-    s_wide.size = s_wide.buf != NULL ? size : 0;
-    portENTER_CRITICAL(&s_lock);
-    s_wide.gen++;
-    portEXIT_CRITICAL(&s_lock);
-    xSemaphoreGive(s_wide.in_use);
-    return true;
-}
-
-// The front end's output goes to the ring of both profiles.
-static void wide_put(const lora_s16_t *v, size_t n)
-{
-    lora_ring_put(s_wide.buf, s_wide.size, s_wide.head, v, n);
-    portENTER_CRITICAL(&s_lock);
-    s_wide.head += n;
-    portEXIT_CRITICAL(&s_lock);
-}
-
-// Samples were lost or the ring is new: it goes on with stream sample `at`.
-static void wide_jump(chan_t *c, uint64_t at)
-{
-    if (c->rx != NULL) {
-        lora_rx_share(c->rx, s_wide.buf, s_wide.size);
-        lora_rx_take(c->rx, s_wide.head);
-        lora_rx_reset(c->rx);
-    }
-    c->base = at - s_wide.head;
-    portENTER_CRITICAL(&s_lock);
-    s_wide.base = c->base;
-    s_wide.gen++;
-    portEXIT_CRITICAL(&s_lock);
-}
-
-static bool front_end(chan_t *c, const lr_lora_cfg_t *channel)
-{
-    if (channel->sf == 0) {
-        return false;               // the service has not set the profiles yet
-    }
-    if (c->fe == NULL) {
-        c->fe = alloc(sizeof(*c->fe));
-    }
-    if (c->fe == NULL || !lora_fe_init(c->fe, MESH_IQ_RATE, (int32_t)channel->freq_hz - CENTRE_HZ, channel->bw_hz)) {
-        ESP_LOGE(TAG, "no front end for %s", NAME[c->task]);
-        return false;
-    }
-    c->ratio = (int)(MESH_IQ_RATE / (channel->bw_hz * LORA_OS));
-    return true;
-}
-
-static void apply(chan_t *c, uint64_t at)
-{
-    portENTER_CRITICAL(&s_lock);
-    c->cfg = c->want;
-    c->id = c->want_id;
-    c->change = false;
-    const lr_lora_cfg_t channel = s_profile[c->task == MC ? MESH_RX_MC : MESH_RX_MT];       // both profiles use one
-    portEXIT_CRITICAL(&s_lock);
-    const lora_rx_cfg_t cfg = {
-        .sf = c->cfg.sf,
-        .bw_hz = c->cfg.bw_hz,
-        .freq_hz = c->cfg.freq_hz,
-        .sync_word = c->cfg.sync_word,
-        .clock_ppm = (float)mesh_radio_crystal_ppb() / 1000.0f,
-        .max_preamble = (uint16_t)(c->cfg.preamble + 16),
-        .ring = ring_of(c->cfg.sf),
-        .shared = c->task != MC,
-    };
-    c->ready = false;
-    // Without a long enough ring SECOND stays off: its tables would be taken for nothing.
-    const bool want = cfg.sf != 0 && !(c->task == SECOND && s_wide.size < lora_rx_depth(cfg.sf) + SECOND_LATE);
-    // Another spreading factor gets a decoder of its own size, so a fast profile fits internal RAM.
-    if (c->rx != NULL && (!want || c->rx_sf != cfg.sf)) {
-        lora_rx_delete(c->rx, heap_caps_free);
-        c->rx = NULL;
-    }
-    c->ratio = 1;
-    if (c->task != SECOND && !front_end(c, &channel)) {
+    const int32_t offset = (int32_t)want->freq_hz - CENTRE_HZ;
+    if (l->buf == NULL || l->fe == NULL || !lora_fe_init(l->fe, MESH_IQ_RATE, offset, want->bw_hz)) {
+        ESP_LOGE(TAG, "no front end for %u Hz", (unsigned)want->freq_hz);
         return;
     }
-    if (want && c->rx == NULL) {
-        c->rx = lora_rx_new(&cfg, alloc, heap_caps_free);
-        c->rx_sf = cfg.sf;
-        if (c->rx == NULL) {
-            ESP_LOGE(TAG, "no decoder for receiver %d", c->id);
+    l->off_hz = (float)(offset - lora_fe_shift(MESH_IQ_RATE, offset));
+    l->ratio = (int)(MESH_IQ_RATE / (want->bw_hz * LORA_OS));
+    l->limits = l->ratio == 4;
+    memset(&l->limit, 0, sizeof(l->limit));
+    l->on = true;
+}
+
+static void lane_close(lane_t *l)
+{
+    l->on = false;
+    heap_caps_free(l->fe);
+    l->fe = NULL;
+}
+
+// Samples were lost, or the decoders are new: the channel goes on with stream sample `at`.
+static void lane_jump(int lane, uint64_t at)
+{
+    lane_t *l = &s_lane[lane];
+    portENTER_CRITICAL(&s_lock);
+    l->base = at - l->head * (unsigned)l->ratio;
+    l->gen++;
+    portEXIT_CRITICAL(&s_lock);
+    for (int i = 0; i < DECS; i++) {
+        dec_t *d = &s_dec[i];
+        if (d->ready && d->lane == lane && d->task == l->task) {
+            lora_rx_share(d->rx, l->buf, l->size);
+            lora_rx_take(d->rx, l->head);
+            lora_rx_reset(d->rx);
+            d->base = l->base;
         }
     }
-    if (c->rx != NULL) {
-        lora_rx_config(c->rx, &cfg);
+}
+
+// --- Decoders ---
+
+static void dec_close(dec_t *d)
+{
+    d->ready = false;
+    d->busy = false;
+    lora_rx_delete(d->rx, heap_caps_free);
+    d->rx = NULL;
+}
+
+static void dec_open(dec_t *d)
+{
+    const lane_t *l = &s_lane[d->lane];
+    d->ready = false;
+    d->busy = false;
+    // Without a long enough ring its tables would be taken for nothing. Another spreading factor gets a
+    // decoder of its own size, so a fast profile fits internal RAM.
+    const bool fits = l->on && l->size >= mesh_plan_ring(d->cfg.sf, d->task != l->task);
+    if (!fits || (d->rx != NULL && (d->rx_sf != d->cfg.sf || d->rx_coarse != d->coarse))) {
+        dec_close(d);
     }
-    if (c->task == FRONT) {
-        c->ready = s_wide.buf != NULL;
-        if (c->ready) {
-            wide_jump(c, at);
-        }
+    if (!fits) {
+        return;
+    }
+    const lora_rx_cfg_t cfg = {
+        .sf = d->cfg.sf,
+        .bw_hz = d->cfg.bw_hz,
+        .freq_hz = d->cfg.freq_hz,
+        .sync_word = d->cfg.sync_word,
+        .clock_ppm = (float)mesh_radio_crystal_ppb() / 1000.0f,
+        .off_hz = l->off_hz,
+        .max_preamble = (uint16_t)(d->cfg.preamble + 16),
+        .ring = l->size,
+        .coarse = d->coarse,
+        .shared = true,
+    };
+    if (d->rx != NULL) {
+        lora_rx_config(d->rx, &cfg);
     } else {
-        c->ready = c->rx != NULL;
-        if (c->ready && c->task == MC) {
-            c->base = at - lora_rx_position(c->rx) * (unsigned)c->ratio;
-        }
+        d->rx = lora_rx_new(&cfg, alloc, heap_caps_free);
+        d->rx_sf = cfg.sf;
+        d->rx_coarse = cfg.coarse;
     }
+    if (d->rx == NULL) {
+        ESP_LOGE(TAG, "no memory for a decoder of SF%u", cfg.sf);
+        return;
+    }
+    d->gen = l->gen - 1;            // of the other task's ring: it starts with the newest sample
+    d->spent_us = 0;
+    d->since = esp_timer_get_time();
+    d->ready = true;
 }
 
-static void load_now(chan_t *c, int64_t busy_us)
+static void load_now(dec_t *d)
 {
-    c->busy_us += busy_us;
     const int64_t now = esp_timer_get_time();
-    if (now - c->since > 2000000) {
-        if (c->id >= 0) {
-            s_stat.load[c->id] = (float)c->busy_us / (float)(now - c->since);
+    if (now - d->since > 2000000) {
+        if (d->id < MESH_RXS) {
+            s_stat.load[d->id] = (float)d->spent_us / (float)(now - d->since);
         }
-        c->busy_us = 0;
-        c->since = now;
+        d->spent_us = 0;
+        d->since = now;
     }
 }
 
-static void lag_now(const chan_t *c, uint32_t ms)
+static void lag_now(const dec_t *d, uint32_t ms)
 {
-    if (c->id >= 0) {
-        s_stat.lag_ms[c->id] = ms;
-        s_stat.max_lag_ms[c->id] = ms > s_stat.max_lag_ms[c->id] ? ms : s_stat.max_lag_ms[c->id];
+    if (d->id < MESH_RXS) {
+        s_stat.lag_ms[d->id] = ms;
+        s_stat.max_lag_ms[d->id] = ms > s_stat.max_lag_ms[d->id] ? ms : s_stat.max_lag_ms[d->id];
     }
 }
 
-static void decode(chan_t *c)
+static void decode(dec_t *d)
 {
-    lora_rx_run(c->rx, on_packet, c);
-    c->busy = lora_rx_busy(c->rx);
-    s_stat.rx[c->id] = *lora_rx_stat(c->rx);
+    const int64_t t0 = esp_timer_get_time();
+    lora_rx_run(d->rx, on_packet, d);
+    d->busy = lora_rx_busy(d->rx);
+    if (d->id < MESH_RXS) {
+        s_stat.rx[d->id] = *lora_rx_stat(d->rx);
+    }
+    d->spent_us += esp_timer_get_time() - t0;
 }
 
 static void skipped(uint64_t pairs)
@@ -302,180 +326,313 @@ static void skipped(uint64_t pairs)
     portEXIT_CRITICAL(&s_lock);
 }
 
-// Reads what FRONT left in the ring.
-static void second_task(void *arg)
+// --- Work of a task ---
+
+typedef struct {
+    int task;
+    uint64_t tail;                  // next stream sample of its front ends
+    uint32_t epoch;
+    int8_t *block;
+    lora_s16_t *out;
+} worker_t;
+
+// All channels of this task go on with the newest sample.
+static void start_over(worker_t *w)
 {
-    chan_t *c = arg;
-    uint32_t gen = 0;
-    if (s_chan[FRONT].want_id >= 0) {
-        // The fast memory goes to the first decoder and to MeshCore; this one takes what they leave.
-        // Wi-Fi uses much more of it while it starts than afterwards.
-        while (!s_settled || !s_chan[FRONT].ready || !s_chan[MC].ready) {
-            vTaskDelay(pdMS_TO_TICKS(50));
-        }
-        vTaskDelay(pdMS_TO_TICKS(START_MS));
-    }
-    while (true) {
-        if (s_yield || (c->change && s_chan[FRONT].change)) {
-            c->ready = false;
-            lora_rx_delete(c->rx, heap_caps_free);
-            c->rx = NULL;
-            while (s_yield || s_chan[FRONT].change) {
-                vTaskDelay(pdMS_TO_TICKS(5));
-            }
-            c->change = true;
-        }
-        if (c->change) {
-            // The ring needs the largest piece of memory: it goes first.
-            for (int i = 0; i < 40 && s_wide.size < wide_need() && s_wide.refused != wide_need(); i++) {
-                vTaskDelay(pdMS_TO_TICKS(50));
-            }
-            apply(c, 0);
-            gen = 0;
-        }
-        if (!c->ready) {
-            c->busy = false;
-            vTaskDelay(pdMS_TO_TICKS(50));
-            continue;
-        }
-        bool more = false;
-        xSemaphoreTake(s_wide.in_use, portMAX_DELAY);
-        portENTER_CRITICAL(&s_lock);
-        const uint64_t head = s_wide.head;
-        const uint64_t base = s_wide.base;
-        const uint32_t now_gen = s_wide.gen;
-        portEXIT_CRITICAL(&s_lock);
-        if (s_wide.buf != NULL) {
-            uint64_t at = lora_rx_position(c->rx);
-            const bool late = now_gen == gen && head - at > s_wide.size - lora_rx_depth(c->cfg.sf);
-            if (late) {
-                skipped(head - at);
-            }
-            if (now_gen != gen || late) {
-                lora_rx_share(c->rx, s_wide.buf, s_wide.size);
-                lora_rx_take(c->rx, head);
-                lora_rx_reset(c->rx);
-                c->base = base;
-                gen = now_gen;
-                at = head;
-            }
-            lag_now(c, (uint32_t)((head - at) * 1000 / MESH_IQ_RATE));
-            if (head - at >= ROUND * BLOCK) {
-                const int64_t t0 = esp_timer_get_time();
-                lora_rx_take(c->rx, at + ROUND * BLOCK);
-                decode(c);
-                more = head - at >= 2 * ROUND * BLOCK;
-                load_now(c, esp_timer_get_time() - t0);
-            }
-        }
-        xSemaphoreGive(s_wide.in_use);
-        if (!more) {
-            vTaskDelay(pdMS_TO_TICKS(PERIOD_MS));
+    mesh_radio_where(&w->tail, &w->epoch);
+    for (int i = 0; i < LANES; i++) {
+        if (s_lane[i].on && s_lane[i].task == w->task) {
+            lane_jump(i, w->tail);
         }
     }
 }
 
-// FRONT and MC: the radio's stream through a front end.
+// The stream through the front ends of this task, and to the decoders it has for them.
+static void feed(worker_t *w, uint64_t head)
+{
+    for (int i = 0; i < ROUND && w->tail + BLOCK <= head; i++) {
+        size_t n = 0;
+        const int8_t *iq = mesh_radio_samples(w->tail, &n);
+        n = n > BLOCK ? BLOCK : n & ~(size_t)15;
+        if (iq == NULL || n == 0) {
+            break;
+        }
+        memcpy(w->block, iq, 2 * n);        // the vector code wants it aligned, and PSRAM is slow
+        for (int k = 0; k < LANES; k++) {
+            lane_t *l = &s_lane[k];
+            if (!l->on || l->task != w->task) {
+                continue;
+            }
+            const int64_t t0 = esp_timer_get_time();
+            size_t m = lora_fe_run(l->fe, w->block, n, w->out);
+            if (l->limits) {
+                m = lora_limit(&l->limit, w->out, m, w->out);
+            }
+            lora_ring_put(l->buf, l->size, l->head, w->out, m);
+            portENTER_CRITICAL(&s_lock);
+            l->head += m;
+            portEXIT_CRITICAL(&s_lock);
+            if (l->payer >= 0) {
+                s_dec[l->payer].spent_us += esp_timer_get_time() - t0;
+            }
+            for (int j = 0; j < DECS; j++) {
+                dec_t *d = &s_dec[j];
+                if (d->ready && d->lane == k && d->task == w->task) {
+                    lora_rx_take(d->rx, l->head);
+                    decode(d);
+                }
+            }
+        }
+        w->tail += n;
+    }
+}
+
+// Reads what the other task left in its ring. True when there is more.
+static bool follow(dec_t *d)
+{
+    const lane_t *l = &s_lane[d->lane];
+    portENTER_CRITICAL(&s_lock);
+    const uint64_t head = l->head;
+    const uint64_t base = l->base;
+    const uint32_t gen = l->gen;
+    portEXIT_CRITICAL(&s_lock);
+    uint64_t at = lora_rx_position(d->rx);
+    const bool late = gen == d->gen && head - at > l->size - lora_rx_depth(d->cfg.sf);
+    if (late) {
+        skipped((head - at) * (unsigned)l->ratio);
+    }
+    if (gen != d->gen || late) {
+        lora_rx_share(d->rx, l->buf, l->size);
+        lora_rx_take(d->rx, head);
+        lora_rx_reset(d->rx);
+        d->base = base;
+        d->gen = gen;
+        at = head;
+    }
+    lag_now(d, (uint32_t)((head - at) * (unsigned)l->ratio * 1000 / MESH_IQ_RATE));
+    if (head - at < ROUND * BLOCK) {
+        return false;
+    }
+    lora_rx_take(d->rx, at + ROUND * BLOCK);
+    decode(d);
+    return head - at >= 2 * ROUND * BLOCK;
+}
+
+// One turn of a task. True when there is more to do at once.
+static bool work(worker_t *w)
+{
+    uint64_t head;
+    uint32_t e;
+    mesh_radio_where(&head, &e);
+    bool feeds = false;
+    for (int i = 0; i < LANES; i++) {
+        feeds = feeds || (s_lane[i].on && s_lane[i].task == w->task);
+    }
+    bool more = false;
+    if (e != w->epoch) {
+        if (w->task == FRONT) {
+            s_stat.resets++;
+        }
+        start_over(w);
+    } else if (feeds && head - w->tail > GIVE_UP) {
+        skipped(head - w->tail);
+        start_over(w);
+    } else if (feeds) {
+        const uint32_t ms = (uint32_t)((head - w->tail) * 1000 / MESH_IQ_RATE);
+        if (head - w->tail >= ROUND * BLOCK) {
+            feed(w, head);
+            more = head - w->tail >= ROUND * BLOCK;
+        }
+        for (int i = 0; i < DECS; i++) {
+            if (s_dec[i].ready && s_dec[i].task == w->task && s_lane[s_dec[i].lane].task == w->task) {
+                lag_now(&s_dec[i], ms);
+            }
+        }
+    } else {
+        w->tail = head;
+    }
+    for (int i = 0; i < DECS; i++) {
+        dec_t *d = &s_dec[i];
+        if (d->ready && d->task == w->task) {
+            if (s_lane[d->lane].task != w->task) {
+                more = follow(d) || more;
+            }
+            load_now(d);
+        }
+    }
+    return more;
+}
+
+static bool start(int task);
+
+// FRONT: the plan has changed.
+static void take_plan(void)
+{
+    const unsigned stop = atomic_load(&s_stop_no) + 1;
+    atomic_store(&s_stop_no, stop);
+    while (s_task[SECOND] != NULL && atomic_load(&s_stopped_no) != stop) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    static mesh_plan_t p;
+    portENTER_CRITICAL(&s_lock);
+    p = s_plan;
+    portEXIT_CRITICAL(&s_lock);
+    const bool again = s_again;
+    s_again = false;
+    // First everything goes that is not needed any more, to leave room for what comes.
+    for (int i = 0; i < PLAN_DECS; i++) {
+        dec_t *d = &s_dec[i];
+        d->ready = false;
+        d->busy = false;
+        d->used = i < p.decs;
+        if (again || !d->used || p.dec[i].task != FRONT || d->rx_sf != p.dec[i].cfg.sf || d->rx_coarse != p.dec[i].coarse) {
+            dec_close(d);
+        }
+        if (d->used) {
+            d->cfg = p.dec[i].cfg;
+            d->id = p.dec[i].id;
+            d->lane = p.dec[i].lane;
+            d->task = p.dec[i].task;
+            d->coarse = p.dec[i].coarse;
+        }
+    }
+    for (int i = p.lanes; i < PLAN_LANES; i++) {
+        lane_close(&s_lane[i]);
+    }
+    for (int i = 0; i < p.lanes; i++) {
+        s_lane[i].on = false;
+        lane_ring(&p, i);
+        lane_open(&s_lane[i], &p.lane[i]);
+        s_lane[i].payer = -1;
+        for (int k = p.decs - 1; k >= 0; k--) {
+            s_lane[i].payer = p.dec[k].lane == i && p.dec[k].task == p.lane[i].task ? k : s_lane[i].payer;
+        }
+    }
+    portENTER_CRITICAL(&s_lock);
+    s_stat.load[MESH_RX_MT] = s_stat.load[MESH_RX_MT2] = 0;
+    s_stat.lag_ms[MESH_RX_MT] = s_stat.lag_ms[MESH_RX_MT2] = 0;
+    portEXIT_CRITICAL(&s_lock);
+    bool second = false;
+    for (int i = 0; i < p.decs; i++) {
+        if (s_dec[i].task == FRONT) {
+            dec_open(&s_dec[i]);
+        }
+        second = second || s_dec[i].task == SECOND;
+    }
+    // This task takes internal RAM, so it exists only once it has something to do.
+    if (second && s_task[SECOND] == NULL) {
+        start(SECOND);
+    }
+    atomic_store(&s_go_no, stop);
+}
+
+// SECOND: gives its memory back and waits for the next plan, then makes its decoders.
+static void next_plan(worker_t *w)
+{
+    static bool settled;
+    unsigned no;
+    do {
+        no = atomic_load(&s_stop_no);
+        for (int i = 0; i < PLAN_DECS; i++) {
+            if (s_dec[i].used && s_dec[i].task == SECOND) {
+                dec_close(&s_dec[i]);
+            }
+        }
+        atomic_store(&s_stopped_no, no);
+        while (atomic_load(&s_go_no) != no && atomic_load(&s_stop_no) == no) {
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+    } while (atomic_load(&s_stop_no) != no);
+    if (!settled && front_decodes()) {
+        // The fast memory goes to the first decoder and to MeshCore; this one takes what they leave.
+        // Wi-Fi uses much more of it while it starts than afterwards.
+        int left = START_MS;
+        while (left > 0) {
+            if (atomic_load(&s_stop_no) != no) {
+                return;
+            }
+            vTaskDelay(pdMS_TO_TICKS(20));
+            esp_task_wdt_reset();
+            left -= s_settled && s_dec[MC_DEC].ready ? 20 : 0;
+        }
+    }
+    settled = true;
+    for (int i = 0; i < PLAN_DECS && atomic_load(&s_stop_no) == no; i++) {
+        if (s_dec[i].used && s_dec[i].task == SECOND) {
+            dec_open(&s_dec[i]);
+        }
+    }
+    start_over(w);
+}
+
 static void modem_task(void *arg)
 {
-    chan_t *c = arg;
-    const bool front = c->task == FRONT;
-    int8_t *block = heap_caps_aligned_alloc(16, 2 * BLOCK, MALLOC_CAP_INTERNAL);
-    lora_s16_t *out = heap_caps_aligned_alloc(16, LORA_FE_BLOCK * sizeof(*out), MALLOC_CAP_INTERNAL);
-    uint64_t tail = mesh_radio_head();
-    uint32_t epoch = mesh_radio_epoch();
-    c->since = esp_timer_get_time();
+    worker_t w = {.task = (int)(intptr_t)arg};
+    w.block = heap_caps_aligned_alloc(16, 2 * BLOCK, MALLOC_CAP_INTERNAL);
+    w.out = heap_caps_aligned_alloc(16, LORA_FE_BLOCK * sizeof(*w.out), MALLOC_CAP_INTERNAL);
+    uint32_t plan_no = 0;
+    int64_t slept = esp_timer_get_time();
+    esp_task_wdt_add(NULL);
+    if (w.task == SECOND) {
+        next_plan(&w);
+    }
+    start_over(&w);
     while (true) {
-        uint64_t head;
-        uint32_t e;
-        mesh_radio_where(&head, &e);
-        if (head - tail < ROUND * BLOCK && e == epoch) {
+        esp_task_wdt_reset();
+        // Making the tables of a slow profile takes longer than the radio's ring holds: after that each
+        // channel starts at the end.
+        if (w.task == FRONT && s_plan_no != plan_no) {
+            plan_no = s_plan_no;
+            take_plan();
+            start_over(&w);
+        } else if (w.task == SECOND && atomic_load(&s_stop_no) != atomic_load(&s_stopped_no)) {
+            next_plan(&w);
+        } else if (w.task == MC && s_mc_change) {
+            s_mc_change = false;
+            dec_t *d = &s_dec[MC_DEC];
+            mesh_modem_get(MESH_RX_MC, &d->cfg);
+            const plan_lane_t lane = {.freq_hz = d->cfg.freq_hz, .bw_hz = d->cfg.bw_hz, .ring = mesh_plan_ring(d->cfg.sf, false), .task = MC};
+            lane_t *l = &s_lane[MC_LANE];
+            l->on = false;
+            if (l->size < lane.ring) {
+                heap_caps_free(l->buf);
+                l->buf = ring(lane.ring);
+                l->size = l->buf != NULL ? lane.ring : 0;
+            }
+            lane_open(l, &lane);
+            s_lane[MC_LANE].payer = MC_DEC;
+            dec_open(d);
+            start_over(&w);
+        }
+        const bool more = work(&w);
+        const int64_t now = esp_timer_get_time();
+        if (!more || (w.task == SECOND && now - slept > WORK_US)) {
             vTaskDelay(pdMS_TO_TICKS(PERIOD_MS));
-            mesh_radio_where(&head, &e);
+            slept = esp_timer_get_time();
         }
-        bool fresh = false;
-        if (e != epoch) {
-            epoch = e;
-            tail = head;
-            fresh = true;
-            if (front) {
-                s_stat.resets++;
-            }
-        } else if (head - tail > GIVE_UP) {
-            skipped(head - tail);
-            tail = head;
-            fresh = true;
-        }
-        if (front) {
-            fresh = wide_ring() || fresh;
-        }
-        if (c->change) {
-            // Making the tables of a slow profile takes longer than the ring holds: start at the end.
-            // FRONT's comes first: it has the busier core, so the fast memory has to be free for it.
-            if (front) {
-                s_yield = c->want.sf != 0 && (c->rx == NULL || c->rx_sf != c->want.sf);
-                for (int i = 0; i < 100 && s_yield && s_chan[SECOND].rx != NULL; i++) {
-                    vTaskDelay(pdMS_TO_TICKS(5));
-                }
-            }
-            apply(c, tail);
-            if (front) {
-                s_yield = false;
-            }
-            mesh_radio_where(&head, &epoch);
-            tail = head;
-            fresh = true;
-        }
-        if (fresh && c->ready && front) {
-            wide_jump(c, tail);
-        } else if (fresh && c->ready) {
-            lora_rx_reset(c->rx);
-            c->base = tail - lora_rx_position(c->rx) * (unsigned)c->ratio;
-        }
-        lag_now(c, (uint32_t)((head - tail) * 1000 / MESH_IQ_RATE));
-        const int64_t t0 = esp_timer_get_time();
-        for (int i = 0; i < ROUND && tail + BLOCK <= head; i++) {
-            size_t n = 0;
-            const int8_t *iq = mesh_radio_samples(tail, &n);
-            if (iq == NULL) {
-                break;
-            }
-            n = n > BLOCK ? BLOCK : n & ~(size_t)15;
-            if (n == 0) {
-                break;
-            }
-            if (c->ready) {
-                memcpy(block, iq, 2 * n);       // the vector code wants it aligned, and PSRAM is slow
-                const size_t k = lora_fe_run(c->fe, block, n, out);
-                if (front) {
-                    wide_put(out, k);
-                }
-                if (front && c->rx != NULL) {
-                    lora_rx_take(c->rx, s_wide.head);
-                } else if (!front) {
-                    lora_rx_put(c->rx, out, k);
-                }
-                if (c->rx != NULL) {
-                    decode(c);
-                }
-            }
-            tail += n;
-        }
-        c->busy = c->busy && c->ready && c->rx != NULL;
-        load_now(c, esp_timer_get_time() - t0);
     }
 }
 
 void mesh_modem_reserve(size_t bytes)
 {
+    const bool change = s_settled && bytes != s_reserve;
     s_reserve = bytes;
+    if (change) {
+        portENTER_CRITICAL(&s_lock);
+        s_again = true;
+        s_plan_no++;
+        portEXIT_CRITICAL(&s_lock);
+    }
+}
+
+void mesh_modem_settled(void)
+{
     s_settled = true;
 }
 
 static bool start(int task)
 {
-    if (xTaskCreatePinnedToCore(task == SECOND ? second_task : modem_task, NAME[task], 5120, &s_chan[task], MODEM_PRIO, &s_task[task],
-                                CORE[task]) != pdPASS) {
+    if (xTaskCreatePinnedToCore(modem_task, NAME[task], 5120, (void *)(intptr_t)task, MODEM_PRIO, &s_task[task], CORE[task]) != pdPASS) {
         s_task[task] = NULL;
         ESP_LOGE(TAG, "no memory for a task");
         return false;
@@ -483,39 +640,87 @@ static bool start(int task)
     return true;
 }
 
-// Receiver rx (-1 none) is decoded by this task from now on. Under s_lock.
-static void assign(int task, int rx)
+static bool same(const lr_lora_cfg_t *a, const lr_lora_cfg_t *b)
 {
-    static const lr_lora_cfg_t none;
-    chan_t *c = &s_chan[task];
-    const lr_lora_cfg_t *cfg = rx >= 0 ? &s_profile[rx] : &none;
-    c->change = c->change || c->want_id != rx || memcmp(&c->want, cfg, sizeof(*cfg)) != 0;
-    c->want = *cfg;
-    c->want_id = rx;
+    return a->sf == b->sf && a->bw_hz == b->bw_hz && a->freq_hz == b->freq_hz;
 }
 
-void mesh_modem_set(mesh_rx_t rx, const lr_lora_cfg_t *cfg)
+// Works out what is to be received now. Under s_lock.
+static bool replan(void)
+{
+    lr_lora_cfg_t cfg[PLAN_DECS];
+    uint8_t id[PLAN_DECS];
+    int n = 0;
+    for (int i = 0; i < s_scan_n; i++) {
+        cfg[n] = s_scan[i];
+        id[n++] = same(&s_scan[i], &s_profile[MESH_RX_MT]) ? MESH_RX_MT : same(&s_scan[i], &s_profile[MESH_RX_MT2]) ? MESH_RX_MT2 : MESH_RX_SCAN;
+    }
+    if (s_scan_n == 0) {
+        for (int rx = 0; rx < MESH_RXS; rx++) {
+            if (rx != MESH_RX_MC && s_profile[rx].sf != 0) {
+                cfg[n] = s_profile[rx];
+                id[n++] = (uint8_t)rx;
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        cfg[i].power_dbm = 0;       // for sending only: no reason to start over
+    }
+    mesh_plan_t p;
+    if (!mesh_plan(cfg, id, n, &p)) {
+        return false;
+    }
+    if (memcmp(&p, &s_plan, sizeof(p)) != 0) {
+        s_plan = p;
+        s_plan_no++;
+    }
+    return true;
+}
+
+void mesh_modem_set_mt(const lr_lora_cfg_t *first, const lr_lora_cfg_t *second)
 {
     portENTER_CRITICAL(&s_lock);
-    s_profile[rx] = *cfg;
-    if (rx == MESH_RX_MC) {
-        assign(MC, MESH_RX_MC);
-    } else {
-        const bool both = s_profile[MESH_RX_MT].sf != 0 && s_profile[MESH_RX_MT2].sf != 0;
-        const int slow = s_profile[MESH_RX_MT2].sf > s_profile[MESH_RX_MT].sf ? MESH_RX_MT2 : MESH_RX_MT;
-        const bool apart = both || s_profile[slow].sf >= SLOW_SF;
-        const bool idle = s_chan[FRONT].want_id < 0 && !s_chan[FRONT].change;
-        assign(FRONT, both ? (slow == MESH_RX_MT ? MESH_RX_MT2 : MESH_RX_MT) : apart ? -1 : slow);
-        assign(SECOND, apart ? slow : -1);
-        s_chan[FRONT].change = s_chan[FRONT].change || (idle && !s_chan[FRONT].ready);      // its front end is needed all the same
-        s_stat.load[MESH_RX_MT2] = 0;
-        s_stat.lag_ms[MESH_RX_MT2] = 0;
+    s_profile[MESH_RX_MT] = *first;
+    s_profile[MESH_RX_MT2] = *second;
+    replan();
+    portEXIT_CRITICAL(&s_lock);
+}
+
+void mesh_modem_set_mc(const lr_lora_cfg_t *cfg)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_mc_change = !same(cfg, &s_profile[MESH_RX_MC]) || s_mc_change;
+    s_profile[MESH_RX_MC] = *cfg;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+bool mesh_modem_scan(const lr_lora_cfg_t *cfg, int n)
+{
+    if (n < 0 || n > PLAN_DECS) {
+        return false;
+    }
+    portENTER_CRITICAL(&s_lock);
+    for (int i = 0; i < n; i++) {
+        s_scan[i] = cfg[i];
+    }
+    s_scan_n = n;
+    const bool ok = replan();
+    if (!ok) {
+        s_scan_n = 0;
+        replan();
     }
     portEXIT_CRITICAL(&s_lock);
-    // This task takes internal RAM, so it exists only once it has something to do.
-    if (s_chan[SECOND].want_id >= 0 && s_task[SECOND] == NULL) {
-        start(SECOND);
+    return ok;
+}
+
+bool mesh_modem_hears(const lr_lora_cfg_t *cfg)
+{
+    for (int i = 0; i < PLAN_DECS; i++) {
+        if (s_dec[i].ready && same(&s_dec[i].cfg, cfg)) {
+            return true;
+        }
     }
+    return false;
 }
 
 void mesh_modem_get(mesh_rx_t rx, lr_lora_cfg_t *cfg)
@@ -527,16 +732,21 @@ void mesh_modem_get(mesh_rx_t rx, lr_lora_cfg_t *cfg)
 
 bool mesh_modem_busy(void)
 {
-    return s_chan[FRONT].busy || s_chan[MC].busy || s_chan[SECOND].busy;
+    bool busy = false;
+    for (int i = 0; i < DECS; i++) {
+        busy = busy || s_dec[i].busy;
+    }
+    return busy;
 }
 
 void mesh_modem_stat(mesh_modem_stat_t *out, bool reset_peaks)
 {
     *out = s_stat;
+    out->scan = s_scan_n > 0;
     for (int i = 0; i < MESH_RXS; i++) {
         out->ready[i] = false;
-        for (int k = 0; k < TASKS; k++) {
-            out->ready[i] = out->ready[i] || (s_chan[k].id == i && s_chan[k].ready && s_chan[k].rx != NULL);
+        for (int k = 0; k < DECS; k++) {
+            out->ready[i] = out->ready[i] || (s_dec[k].ready && s_dec[k].id == i);
         }
         if (reset_peaks) {
             s_stat.max_lag_ms[i] = 0;
@@ -547,9 +757,12 @@ void mesh_modem_stat(mesh_modem_stat_t *out, bool reset_peaks)
 bool mesh_modem_start(mesh_modem_cb cb)
 {
     s_cb = cb;
-    s_wide.in_use = xSemaphoreCreateMutex();
-    if (s_wide.in_use == NULL) {
-        return false;
+    s_ring_long = ring(PLAN_RING_LONG);
+    s_ring_short = ring(PLAN_RING_SHORT);
+    s_dec[MC_DEC] = (dec_t){.task = MC, .id = MESH_RX_MC, .lane = MC_LANE, .used = true};
+    for (int i = 0; i < LANES; i++) {
+        s_lane[i].payer = -1;
+        s_lane[i].ratio = 1;
     }
     return start(FRONT) && start(MC);
 }
