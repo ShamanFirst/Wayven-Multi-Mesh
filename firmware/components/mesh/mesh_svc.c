@@ -11,6 +11,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -22,6 +23,7 @@
 #include "mc_proto.h"
 #include "mesh_crypto.h"
 #include "mesh_radio.h"
+#include "mesh_scan.h"
 #include "mesh_store.h"
 #include "mt_proto.h"
 
@@ -59,11 +61,22 @@
 
 static const char *TAG = "mesh_svc";
 
+// Meshtastic's profiles for 869.4-869.65 MHz, in the order their numbers are stored: new ones go to the
+// end. LongMod is the name the network gives LongModerate's channel. Those without a frequency have as many
+// places in the band as their bandwidth fits in, and the name of the main channel picks one.
 static const struct {
     const char *name;
     uint8_t sf;
-} s_presets[] = {{"ShortFast", 7}, {"ShortSlow", 8}, {"MediumFast", 9}, {"MediumSlow", 10}, {"LongFast", 11}};
+    uint8_t cr;
+    uint32_t bw_hz;
+    uint32_t freq_hz;
+} s_presets[] = {{"ShortFast", 7, 1, 250000, 0},    {"ShortSlow", 8, 1, 250000, 0},  {"MediumFast", 9, 1, 250000, 0},
+                 {"MediumSlow", 10, 1, 250000, 0},  {"LongFast", 11, 1, 250000, 0},  {"LongMod", 11, 4, 125000, 0},
+                 {"LongSlow", 12, 4, 125000, 0},    {"NarrowFast", 7, 2, 62500, 869441650}, {"NarrowSlow", 8, 2, 62500, 869441650}};
 #define PRESETS ((int)(sizeof(s_presets) / sizeof(s_presets[0])))
+_Static_assert(sizeof(s_presets) / sizeof(s_presets[0]) == MESH_PRESETS, "mesh_svc.h names their number");
+#define BAND_FROM_HZ 869400000u
+#define BAND_HZ      250000u
 
 // The public channel every MeshCore node knows.
 static const uint8_t MC_PUBLIC_KEY[16] = {0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a,
@@ -143,14 +156,14 @@ typedef struct {
     uint32_t peer;              // JOB_ACK_*
     uint32_t packet;            // JOB_TEXT: sent this many times before
     uint8_t chan;               // JOB_PACKET: the receiver; JOB_ASK: the question
-    uint8_t sf;                 // JOB_PACKET
+    lr_lora_cfg_t cfg;          // JOB_PACKET: what it was received with
     bool pki;
     bool local;                 // JOB_ANNOUNCE, JOB_ACK_MT: only to the nodes that hear us, not passed on
     bool fresh;                 // JOB_TEXT: as a new packet
 } job_t;
 
 // Long enough for a minute of packets while the task waits for the storage (at most 5 s
-// a request) or sends a slow message: 40 x 328 bytes in PSRAM.
+// a request) or sends a slow message: 40 x 348 bytes in PSRAM.
 #define QUEUE_LEN 40
 static QueueHandle_t s_queue;
 static uint32_t s_queue_peak;               // most jobs waiting at once since start-up
@@ -300,6 +313,222 @@ static void set_status(mesh_net_t net, uint32_t uid, mesh_status_t status)
     unlock();
 }
 
+// --- Spam ---
+
+// The filter's memory of who is around and of the last ten minutes. Only the service task uses it.
+static spam_state_t *s_spam;
+static uint32_t s_spam_t;                   // its clock, which goes on when the time of day is not known
+static int64_t s_spam_us;
+static spam_hit_t *s_hits;                  // earlier messages that turned out to be spam, still to be noted
+static int s_hits_n;
+static volatile bool s_spam_again;          // go through all stored messages
+static SemaphoreHandle_t s_spam_lock;       // one change of the settings at a time
+
+// The filter's clock. A message that names no time comes right after the last one; a few minutes back, as when a
+// sender's clock was ahead, do not turn it back.
+static uint32_t spam_clock(uint32_t utc, uint32_t passed_s)
+{
+    const uint32_t on = s_spam_t + passed_s + (s_spam_t == 0);
+    s_spam_t = utc == 0 || (utc < on && on - utc < SPAM_WINDOW_S) ? on : utc;
+    s_spam_us = esp_timer_get_time();
+    return s_spam_t;
+}
+
+// The owner's favourites are never taken for spam.
+#define FAVOURITES 32
+typedef struct {
+    int n;
+    uint32_t id[FAVOURITES];                // Meshtastic: the number, MeshCore: 0
+    char name[FAVOURITES][34];
+} favourites_t;
+
+static void favourites_get(favourites_t *f)     // with the lock held
+{
+    f->n = 0;
+    for (int i = 0; i < MESH_NETS * MESH_NODES_MAX && f->n < FAVOURITES; i++) {
+        const mesh_node_t *n = &s->node[i];
+        if ((n->user & MESH_USER_FAV) && n->id != 0) {
+            f->id[f->n] = i < MESH_NODES_MAX ? n->id : 0;
+            strlcpy(f->name[f->n++], n->name, sizeof(f->name[0]));
+        }
+    }
+}
+
+static bool favourite(const favourites_t *f, const mesh_msg_t *m)
+{
+    for (int i = 0; i < f->n; i++) {
+        if (m->peer != 0 ? f->id[i] == m->peer : f->id[i] == 0 && m->who[0] != '\0' && strcmp(f->name[i], m->who) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static spam_msg_t spam_of(mesh_net_t net, const mesh_msg_t *m, uint32_t t)
+{
+    return (spam_msg_t){.net = (uint8_t)net, .direct = m->direct, .conv = mesh_store_conv(m), .uid = m->uid, .t = t, .peer = m->peer, .who = m->who, .text = m->text};
+}
+
+// Judges a message that just came in; called with the lock held.
+static void spam_judge(mesh_net_t net, mesh_msg_t *m)
+{
+    static EXT_RAM_BSS_ATTR favourites_t fav;
+    bool on;
+    uint8_t find;
+    int level;
+    mesh_store_spam_mode(&on, &find, &level);
+    if (!on || m->direct || (m->flags & MESH_MSG_REACTION)) {
+        return;
+    }
+    const spam_msg_t x = spam_of(net, m, spam_clock(m->time, (uint32_t)((esp_timer_get_time() - s_spam_us) / 1000000)));
+    const uint8_t listed = mesh_store_listed(&x);
+    if (!(listed & (SPAM_SENDER | SPAM_WORD))) {        // what is hidden anyway says nothing about the others
+        favourites_get(&fav);
+        m->marks = spam_check(s_spam, level, find, &x, (listed & SPAM_TRUST) || favourite(&fav, m), s_hits, &s_hits_n);
+    }
+}
+
+// Notes what was found in earlier messages. Not under the lock: it writes to the flash.
+static void spam_note(void)
+{
+    for (int i = 0; i < s_hits_n; i++) {
+        const mesh_net_t net = (mesh_net_t)s_hits[i].net;
+        lock();
+        mesh_msg_t *m = msg_find(net, s_hits[i].uid);
+        const bool waits = m != NULL && (s_dirty[net] & (1ull << (m->uid % MESH_KEEP_MAX)));
+        if (m != NULL) {
+            m->marks = s_hits[i].found;                 // one not stored yet takes it along
+        }
+        unlock();
+        if (!waits) {
+            mesh_store_mark(net, s_hits[i].uid, s_hits[i].found);
+        }
+    }
+    s_hits_n = 0;
+}
+
+#define SPAM_JUMP_S (4 * 86400)             // a sender's clock further ahead than this is wrong
+
+typedef struct {
+    uint32_t uid;
+    uint8_t net;
+    uint8_t was;
+    uint8_t found;
+} judged_t;
+
+// Goes through the stored messages: only to learn who is around, or to judge them all again.
+static void spam_read(bool judge)
+{
+    s_spam_again = false;
+    bool on;
+    uint8_t find;
+    int level;
+    mesh_store_spam_mode(&on, &find, &level);
+    spam_reset(s_spam);
+    s_spam_t = 0;
+    if (!on) {
+        return;
+    }
+    static EXT_RAM_BSS_ATTR favourites_t fav;
+    lock();
+    favourites_get(&fav);
+    unlock();
+    mesh_msg_t *m = heap_caps_malloc(sizeof(*m), MALLOC_CAP_SPIRAM);
+    judged_t *all = NULL;
+    int n = 0;
+    int room = 0;
+    int changes = 0;
+    uint32_t at = 0;
+    mesh_net_t net;
+    const uint32_t now = now_utc();
+    for (int k = 1; m != NULL && mesh_store_next(&at, &net, m); k++) {
+        if (k % 50 == 0) {
+            vTaskDelay(1);                              // the decoders need the memory too
+            if (judge) {                                // at the start nobody watches this task yet
+                esp_task_wdt_reset();
+            }
+        }
+        if (m->direct || m->status != MESH_ST_RECEIVED || (m->flags & MESH_MSG_REACTION)) {
+            continue;
+        }
+        // Without a time a message cannot be compared with others. MeshCore's senders tell theirs.
+        const bool told = m->mc_time > CLOCK_VALID && m->mc_time + SPAM_WINDOW_S > s_spam_t && (now != 0 ? m->mc_time <= now : s_spam_t == 0 || m->mc_time - s_spam_t < SPAM_JUMP_S);
+        const uint32_t t = m->time != 0 ? m->time : told ? m->mc_time : 0;
+        const spam_msg_t x = spam_of(net, m, spam_clock(t, 0));
+        const uint8_t listed = mesh_store_listed(&x);
+        if (listed & (SPAM_SENDER | SPAM_WORD)) {
+            continue;
+        }
+        if (!judge || t == 0) {
+            if (!mesh_store_hides(m->marks)) {
+                spam_learn(s_spam, &x);
+            }
+            continue;
+        }
+        if (n == room) {
+            judged_t *more = heap_caps_realloc(all, (size_t)(room + 1000) * sizeof(*all), MALLOC_CAP_SPIRAM);
+            if (more == NULL) {
+                break;
+            }
+            all = more;
+            room += 1000;
+        }
+        int hits;
+        const uint8_t found = spam_check(s_spam, level, find, &x, (listed & SPAM_TRUST) || favourite(&fav, m), s_hits, &hits);
+        all[n++] = (judged_t){.uid = m->uid, .net = (uint8_t)net, .was = m->marks & SPAM_AUTO, .found = found};
+        for (int i = 0; i < hits; i++) {
+            for (int b = n - 1; b >= 0; b--) {
+                if (all[b].uid == s_hits[i].uid && all[b].net == s_hits[i].net) {
+                    all[b].found = s_hits[i].found;
+                    break;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (all[i].was != all[i].found) {
+            s_hits[0] = (spam_hit_t){.net = all[i].net, .uid = all[i].uid, .found = all[i].found};
+            s_hits_n = 1;
+            spam_note();
+            if (++changes % 20 == 0) {
+                vTaskDelay(1);
+                esp_task_wdt_reset();
+            }
+        }
+    }
+    ESP_LOGI(TAG, "spam filter: %d messages judged, %d changed", n, changes);
+    free(all);
+    free(m);
+}
+
+bool mesh_svc_spam_change(bool (*fn)(spam_cfg_t *c, void *arg), void *arg)
+{
+    spam_cfg_t *c = heap_caps_malloc(sizeof(*c), MALLOC_CAP_SPIRAM);
+    if (c == NULL) {
+        return false;
+    }
+    xSemaphoreTake(s_spam_lock, portMAX_DELAY);
+    mesh_store_spam_get(c);
+    const uint8_t was[3] = {c->on, c->find, c->level};
+    bool ok = fn(c, arg);
+    if (ok) {
+        const bool again = c->on && (!was[0] || c->find != was[1] || c->level != was[2]);
+        ok = mesh_store_spam_set(c);
+        s_spam_again = s_spam_again || (ok && again);
+        s_msg_version++;
+        s_version++;
+    }
+    xSemaphoreGive(s_spam_lock);
+    free(c);
+    return ok;
+}
+
+static bool follow(spam_cfg_t *c, void *arg)
+{
+    const mesh_node_t *n = arg;
+    return spam_follow(c, MESH_MT, n->id, n->mac, n->name);
+}
+
 static void news(mesh_net_t net, const mesh_msg_t *m)
 {
     s_news = *m;
@@ -404,14 +633,35 @@ static const char *mt_name(uint32_t id, char *buf, size_t len)
 
 // --- Channels ---
 
+// The place in the band goes by the name of the main channel, or by the profile's own where that has none.
+static uint32_t preset_freq(int i, const char *name)
+{
+    const uint32_t bw = s_presets[i].bw_hz;
+    uint32_t h = 5381;
+    for (const char *p = name; *p != '\0'; p++) {
+        h = h * 33 + (uint8_t)*p;
+    }
+    return s_presets[i].freq_hz != 0 ? s_presets[i].freq_hz : BAND_FROM_HZ + bw / 2 + h % (BAND_HZ / bw) * bw;
+}
+
 const char *mesh_svc_preset(int i, lr_lora_cfg_t *cfg)
 {
     i = i < 0 || i >= PRESETS ? 1 : i;
     if (cfg != NULL) {
-        *cfg = (lr_lora_cfg_t){.freq_hz = 869525000, .bw_hz = 250000, .sf = s_presets[i].sf, .cr = 1, .sync_word = 0x2B,
-                               .preamble = 16, .power_dbm = 22};
+        *cfg = (lr_lora_cfg_t){.freq_hz = preset_freq(i, s_presets[i].name), .bw_hz = s_presets[i].bw_hz, .sf = s_presets[i].sf,
+                               .cr = s_presets[i].cr, .sync_word = 0x2B, .preamble = 16, .power_dbm = 22};
     }
     return s_presets[i].name;
+}
+
+int mesh_svc_preset_of(const lr_lora_cfg_t *cfg)
+{
+    for (int i = 0; i < PRESETS && cfg->sync_word == 0x2B; i++) {
+        if (s_presets[i].sf == cfg->sf && s_presets[i].bw_hz == cfg->bw_hz) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 int mesh_svc_preset_count(void)
@@ -538,9 +788,10 @@ static mesh_msg_t *add_received(mesh_net_t net, const job_t *j, bool direct, uin
     m->text[mesh_text_cut(m->text, len)] = '\0';
     msg_changed(net, m);
     const mesh_node_t *from = direct ? node_find(net, peer) : NULL;
+    spam_judge(net, m);
     const bool mute = direct ? from != NULL && (from->user & MESH_USER_MUTE)
                              : ((SLOT(chan) == 1 ? s->cfg[net].mute2 : s->cfg[net].mute) >> PLACE(chan)) & 1;
-    if (!reaction && !mute) {
+    if (!reaction && !mute && !mesh_store_hides(m->marks)) {
         news(net, m);
     }
     return m;
@@ -595,6 +846,8 @@ static void packet_note(mesh_pk_state_t state, int port)
 
 static void mt_data(const job_t *j, const mt_header_t *h, const mt_data_t *d, int chan, bool pki)
 {
+    static EXT_RAM_BSS_ATTR mesh_node_t met;                // a node whose chip's address is news
+    met.id = 0;
     s_rx.readable[rx_of(MESH_MT, chan)]++;
     packet_note(MESH_PK_OPEN, (int)d->port);
     const int hops = h->hop_start >= h->hop_limit && h->hop_start > 0 ? h->hop_start - h->hop_limit : 255;
@@ -622,6 +875,11 @@ static void mt_data(const job_t *j, const mt_header_t *h, const mt_data_t *d, in
             n->type = (uint8_t)u.role;
             n->hw = (uint16_t)u.hw_model;
             n->flags = (uint8_t)((n->flags & ~MESH_NODE_LICENSED) | MESH_NODE_NAMED | (u.licensed ? MESH_NODE_LICENSED : 0));
+            static const uint8_t none[6];
+            if (memcmp(n->mac, none, 6) == 0 && memcmp(u.mac, none, 6) != 0) {
+                memcpy(n->mac, u.mac, 6);                   // the first one stays, like the key
+                met = *n;
+            }
             if (u.has_key && !(n->flags & MESH_NODE_KEY)) {
                 memcpy(n->key, u.key, 32);
                 n->flags |= MESH_NODE_KEY;
@@ -657,6 +915,9 @@ static void mt_data(const job_t *j, const mt_header_t *h, const mt_data_t *d, in
         node_heard(n, j, hops == 255 ? -1 : hops);
     }
     unlock();
+    if (met.id != 0) {
+        mesh_svc_spam_change(follow, &met);             // a blocked device under a new number
+    }
     if (d->port == MT_PORT_ROUTING && to_us && d->request_id != 0) {
         const int err = mt_parse_routing(d->payload, d->len);
         for (int i = 0; i < SENT_MAX && err >= 0; i++) {
@@ -750,8 +1011,9 @@ static void mt_packet(const job_t *j)
         return;
     }
     // The channels of the profile it came with; that one may have been switched off meanwhile.
-    const int first = j->sf == s_presets[mesh_svc_slot_preset(0)].sf ? 0 : MESH_CHANS_MAX;
-    if (first != 0 && (mesh_svc_slot_preset(1) < 0 || j->sf != s_presets[mesh_svc_slot_preset(1)].sf)) {
+    const int preset = mesh_svc_preset_of(&j->cfg);
+    const int first = preset == mesh_svc_slot_preset(0) ? 0 : MESH_CHANS_MAX;
+    if (first != 0 && (preset < 0 || preset != mesh_svc_slot_preset(1))) {
         return;
     }
     const mesh_rx_t rx = rx_of(MESH_MT, first);
@@ -1048,6 +1310,14 @@ static void mc_packet(const job_t *j)
             lock();
             mesh_msg_t *m = add_received(MESH_MC, j, false, 0, who, i, (uint8_t *)text, strlen(text), hops, 0, 0);
             m->mc_time = le32(plain);
+            if (hops > 0) {                             // every repeater adds itself at the end
+                const uint32_t size = (p.path_len >> 6) + 1u;
+                uint32_t first = 0;
+                for (uint32_t k = 0; k < size && k < 3; k++) {
+                    first = first << 8 | p.path[k];
+                }
+                m->packet = MESH_VIA(size < 3 ? size : 3, first);
+            }
             unlock();
             return;
         }
@@ -1244,7 +1514,7 @@ static mesh_hist_t *hist_now(void)
 }
 
 // Puts a packet on the list and returns it there; only the service task writes the list.
-static mesh_pk_t *packet_keep(mesh_net_t net, uint8_t sf, bool tx, const uint8_t *data, size_t len, const lora_packet_t *p, float rssi,
+static mesh_pk_t *packet_keep(mesh_net_t net, const lr_lora_cfg_t *cfg, bool tx, const uint8_t *data, size_t len, const lora_packet_t *p, float rssi,
                               uint32_t air_ms, uint8_t cr)
 {
     mesh_pk_t *k = &s_pk[(s_pk_seq + 1) % MESH_PK_KEEP];
@@ -1255,7 +1525,9 @@ static mesh_pk_t *packet_keep(mesh_net_t net, uint8_t sf, bool tx, const uint8_t
     k->up_ms = (uint32_t)(esp_timer_get_time() / 1000);
     k->air_ms = air_ms;
     k->net = (uint8_t)net;
-    k->sf = sf;
+    k->sf = cfg->sf;
+    k->bw_hz = cfg->bw_hz;
+    k->preset = (int8_t)mesh_svc_preset_of(cfg);
     k->tx = tx;
     k->cr = cr;
     k->port = -1;
@@ -1302,10 +1574,20 @@ static mesh_tx_t transmit(mesh_net_t net, int chan, const uint8_t *data, size_t 
         ESP_LOGW(TAG, "air time not stored: not sending");
         return MESH_TX_ERROR;
     }
+    // While networks are searched for, the decoders may be elsewhere: back to our profile first, or the wait
+    // for silence would not hear who is on the air.
+    if (net == MESH_MT && mesh_scan_on() && !mesh_modem_hears(&cfg)) {
+        mesh_scan_hold();
+        mesh_scan_tick();
+    }
+    for (int i = 0; i < 300 && net == MESH_MT && !mesh_modem_hears(&cfg); i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     int quiet = 0;
     const int need = 60 + (int)(esp_random() % 240);
     for (int waited = 0; quiet < need; waited += 10) {
         vTaskDelay(pdMS_TO_TICKS(10));
+        esp_task_wdt_reset();
         quiet = mesh_modem_busy() ? 0 : quiet + 10;
         if (waited > QUIET_MAX_MS) {
             booked->ms -= ms;
@@ -1316,7 +1598,7 @@ static mesh_tx_t transmit(mesh_net_t net, int chan, const uint8_t *data, size_t 
     const esp_err_t err = mesh_radio_send(&cfg, data, len, ms + 500);
     booked->end_us = esp_timer_get_time();
     if (err == ESP_OK) {
-        packet_keep(net, cfg.sf, true, data, len, NULL, 0, ms, cfg.cr);
+        packet_keep(net, &cfg, true, data, len, NULL, 0, ms, cfg.cr);
         hist_now()->tx_ms += ms;
     }
     if (err != ESP_OK) {
@@ -1505,10 +1787,11 @@ static mesh_tx_t send_text(mesh_net_t net, uint32_t uid, int tries, bool fresh)
     }
     if (m.direct) {
         const int64_t now = esp_timer_get_time();
-        t->until = now + ACK_WAIT_US;
+        const int64_t pause = retry_us(rx_of(net, chan), strlen(m.text));
+        t->until = now + (pause > ACK_WAIT_US / 2 ? pause + ACK_WAIT_US / 2 : ACK_WAIT_US);     // slow profiles need longer
         t->tries = (uint8_t)(tries + 1);
         t->met = fresh;
-        t->again = t->tries < SEND_TRIES ? now + retry_us(rx_of(net, chan), strlen(m.text)) : 0;
+        t->again = t->tries < SEND_TRIES ? now + pause : 0;
     }
     lock();
     mesh_msg_t *done = tries == 0 || fresh ? msg_find(net, uid) : NULL;
@@ -1627,7 +1910,7 @@ static mesh_tx_t send_ask(const job_t *j)
     if (j->kind == JOB_ASK && j->chan == MESH_ASK_TRACE) {
         lock();
         s_trace.waiting = err == MESH_TX_OK;
-        s_trace_until = esp_timer_get_time() + ACK_WAIT_US;
+        s_trace_until = esp_timer_get_time() + ACK_WAIT_US + 10000LL * mesh_svc_air_ms(MESH_RX_MT, 0);
         s_version++;
         unlock();
     }
@@ -1774,6 +2057,7 @@ static node_saved_t node_print(const mesh_node_t *n)
     uint32_t c = esp_rom_crc32_le(0, (const uint8_t *)&n->id, offsetof(mesh_node_t, flags));   // id, key, names
     c = esp_rom_crc32_le(c, more, sizeof(more));
     c = esp_rom_crc32_le(c, (const uint8_t *)&n->hw, sizeof(n->hw));
+    c = esp_rom_crc32_le(c, n->mac, sizeof(n->mac));
     p.main_crc = esp_rom_crc32_le(c, n->path, sizeof(n->path));
     const int32_t pos[2] = {n->lat_e7, n->lon_e7};
     p.pos_crc = esp_rom_crc32_le(0, (const uint8_t *)pos, sizeof(pos));
@@ -1917,6 +2201,7 @@ static void housekeeping(void)
 {
     air_age_restored();
     late_clock();
+    mesh_scan_tick();
     const int64_t now = esp_timer_get_time();
     for (int i = 0; i < SENT_MAX; i++) {
         if (s_sent[i].uid != 0 && s_sent[i].until != 0 && now > s_sent[i].until) {
@@ -1963,6 +2248,9 @@ static void housekeeping(void)
     static int waits;
     if (now >= s_store_retry_us && store_messages(false)) {
         store_settings();
+        if (s_spam_again) {
+            spam_read(true);
+        }
     }
     store_nodes(48, false);
     if (!mesh_modem_busy() || waits++ > 20) {
@@ -1988,9 +2276,11 @@ void mesh_svc_flush(void)
 // --- The task ---
 
 // Called from the modem tasks.
-static void on_packet(mesh_rx_t rx, uint8_t sf, const lora_packet_t *p, float rssi)
+static void on_packet(int worker, mesh_rx_t rx, const lr_lora_cfg_t *cfg, const lora_packet_t *p, float rssi)
 {
-    if (p->crc_ok) {
+    if (rx >= MESH_RXS) {
+        // Of a profile that is only being scanned: not one of the owner's networks.
+    } else if (p->crc_ok) {
         s_packets[rx]++;
         s_heard_us[rx] = esp_timer_get_time();
         s_rx.cfo[rx][s_rx.cfo_n[rx] % CFO_KEEP] = p->cfo_hz;
@@ -1998,16 +2288,16 @@ static void on_packet(mesh_rx_t rx, uint8_t sf, const lora_packet_t *p, float rs
     } else {
         s_bad[rx]++;
     }
-    static EXT_RAM_BSS_ATTR job_t jobs[MESH_RXS];       // one for each task
-    job_t *j = &jobs[rx];
+    static EXT_RAM_BSS_ATTR job_t jobs[MESH_WORKERS];   // one for each task
+    job_t *j = &jobs[worker];
     j->kind = JOB_PACKET;
     j->net = rx == MESH_RX_MC ? MESH_MC : MESH_MT;
     j->chan = (uint8_t)rx;
-    j->sf = sf;
+    j->cfg = *cfg;
     j->p = *p;
     j->rssi = rssi;
     j->time = now_utc();
-    if (!queue_job(j)) {
+    if (!queue_job(j) && rx < MESH_RXS) {
         s_dropped[rx]++;            // counted, not logged: a full queue would flood the log
     }
 }
@@ -2071,17 +2361,21 @@ void mesh_svc_signal(mesh_rx_t rx, mesh_signal_t *out)
 static void packet_job(const job_t *j)
 {
     const mesh_rx_t rx = (mesh_rx_t)j->chan;
-    lr_lora_cfg_t cfg;
-    mesh_modem_get(j->net == MESH_MC ? MESH_RX_MC : MESH_RX_MT, &cfg);      // both profiles: all but the spreading factor
-    const uint32_t ms = lora_airtime_us(j->sf, cfg.bw_hz, j->p.cr, cfg.preamble, j->p.len) / 1000 + 1;
+    const uint32_t ms = lora_airtime_us(j->cfg.sf, j->cfg.bw_hz, j->p.cr, j->cfg.preamble, j->p.len) / 1000 + 1;
+    mesh_scan_packet(&j->cfg, &j->p, j->rssi, ms);
+    s_pk_now = packet_keep(j->net, &j->cfg, false, j->p.data, j->p.len, &j->p, j->rssi, ms, j->p.cr);
+    if (rx >= MESH_RXS) {
+        s_pk_now = NULL;            // of a profile that is only being scanned
+        return;
+    }
     mesh_hist_t *h = hist_now();
     h->air_ms[rx] += ms;
-    s_pk_now = packet_keep(j->net, j->sf, false, j->p.data, j->p.len, &j->p, j->rssi, ms, j->p.cr);
     if (j->p.crc_ok) {
         h->good[rx]++;
         signal_add(rx, j->p.snr_db, j->rssi);
         calibrate(j);
         (j->net == MESH_MT ? mt_packet : mc_packet)(j);
+        spam_note();
     } else {
         h->bad[rx]++;
     }
@@ -2091,7 +2385,9 @@ static void packet_job(const job_t *j)
 static void svc_task(void *arg)
 {
     static EXT_RAM_BSS_ATTR job_t j;
+    esp_task_wdt_add(NULL);
     while (true) {
+        esp_task_wdt_reset();
         if (xQueueReceive(s_queue, &j, pdMS_TO_TICKS(500)) != pdTRUE) {
             housekeeping();
             continue;
@@ -2156,13 +2452,15 @@ bool mesh_svc_radio_ok(void)
     mesh_radio_get(&st, false);
     const uint64_t head = mesh_radio_head();
     const int64_t now = esp_timer_get_time();
-    if (head != last_head) {
+    mesh_radio_gaps_t g;
+    mesh_radio_gaps(&g);
+    if (head != last_head || g.open == MESH_GAP_TX) {       // with a slow profile we send for up to ten seconds
         last_head = head;
         moved_us = now;
     }
     static EXT_RAM_BSS_ATTR mesh_modem_stat_t m;
     mesh_modem_stat(&m, false);
-    return st.present && st.error[0] == '\0' && now - moved_us < 3000000 && m.ready[MESH_MT] && m.ready[MESH_MC];
+    return st.present && st.error[0] == '\0' && now - moved_us < 3000000 && (m.ready[MESH_MT] || m.scan) && m.ready[MESH_MC];
 }
 
 void mesh_svc_get(mesh_svc_stat_t *out)
@@ -2270,6 +2568,9 @@ bool mesh_svc_message(mesh_net_t net, uint32_t uid, mesh_msg_t *out)
     unlock();
     if (m == NULL && !mesh_store_msg(net, uid, out)) {
         return false;
+    }
+    if (m != NULL) {
+        out->marks = mesh_store_marks(net, uid);        // those of the log are always up to date
     }
     fill_chan_name(net, out);
     return true;
@@ -2466,6 +2767,9 @@ mesh_tx_t mesh_svc_send_reply(mesh_net_t net, bool direct, int chan, uint32_t pe
     msg_changed(net, m);
     const job_t j = {.kind = JOB_TEXT, .net = net, .uid = m->uid};
     unlock();
+    if (net == MESH_MT) {
+        mesh_scan_hold();           // the answer comes with the owner's profile
+    }
     if (!queue_job(&j)) {
         // Refused here, the message shows as failed (it can be sent again) and sending stays free.
         set_status(net, j.uid, MESH_ST_FAILED);
@@ -2512,6 +2816,9 @@ mesh_tx_t mesh_svc_resend(mesh_net_t net, uint32_t uid)
     }
     unlock();
     const job_t j = {.kind = JOB_TEXT, .net = net, .uid = uid};
+    if (net == MESH_MT) {
+        mesh_scan_hold();
+    }
     if (!queue_job(&j)) {
         set_status(net, uid, (mesh_status_t)copy.status);
         s_sending = false;
@@ -2552,6 +2859,7 @@ static mesh_tx_t queue_ask(const job_t *j)
         return err;
     }
     s_sending = true;
+    mesh_scan_hold();
     if (!queue_job(j)) {
         s_sending = false;
         return MESH_TX_BUSY;
@@ -2572,7 +2880,7 @@ mesh_tx_t mesh_svc_ask(mesh_ask_t what, uint32_t node)
         s_trace.node = node;
         s_trace.asked = now_utc();
         s_trace.waiting = true;
-        s_trace_until = esp_timer_get_time() + ACK_WAIT_US;
+        s_trace_until = esp_timer_get_time() + ACK_WAIT_US + 10000LL * mesh_svc_air_ms(MESH_RX_MT, 0);
         unlock();
     }
     return err;
@@ -2627,20 +2935,23 @@ void mesh_svc_cfg(mesh_net_t net, mesh_net_cfg_t *out)
     unlock();
 }
 
-static void apply_cfg(mesh_rx_t rx)
+// Gives the modem the owner's profiles; only a change interrupts reception.
+static void apply_cfg(void)
 {
-    const mesh_net_t net = rx == MESH_RX_MC ? MESH_MC : MESH_MT;
-    lr_lora_cfg_t c = {0};
-    if (net == MESH_MT) {
-        const int preset = mesh_svc_slot_preset(rx == MESH_RX_MT2 ? 1 : 0);
+    lr_lora_cfg_t c[2] = {0};
+    for (int slot = 0; slot < 2; slot++) {
+        const int preset = mesh_svc_slot_preset(slot);
         if (preset >= 0) {
-            mesh_svc_preset(preset, &c);
+            mesh_svc_preset(preset, &c[slot]);
+            const char *name = s->cfg[MESH_MT].chan[0].name;
+            c[slot].freq_hz = name[0] != '\0' ? preset_freq(preset, name) : c[slot].freq_hz;
+            c[slot].power_dbm = s->cfg[MESH_MT].power_dbm;
         }
-    } else {
-        c = (lr_lora_cfg_t){.freq_hz = 869618000, .bw_hz = 62500, .sf = 8, .cr = 4, .sync_word = 0x12, .preamble = 32};
     }
-    c.power_dbm = s->cfg[net].power_dbm;
-    mesh_modem_set(rx, &c);
+    mesh_modem_set_mt(&c[0], &c[1]);
+    const lr_lora_cfg_t mc = {.freq_hz = 869618000, .bw_hz = 62500, .sf = 8, .cr = 4, .sync_word = 0x12, .preamble = 32,
+                              .power_dbm = s->cfg[MESH_MC].power_dbm};
+    mesh_modem_set_mc(&mc);
 }
 
 // MeshCore's apps do not take these characters in names.
@@ -2664,13 +2975,9 @@ static bool preset2_ok(mesh_net_t net, const mesh_net_cfg_t *c)
 void mesh_svc_set_cfg(mesh_net_t net, const mesh_net_cfg_t *cfg)
 {
     lock();
-    const uint8_t preset = s->cfg[net].preset;
-    const uint8_t preset2 = s->cfg[net].preset2;
     s->cfg[net] = *cfg;
     mesh_net_cfg_t *c = &s->cfg[net];
     c->preset2 = preset2_ok(net, c) ? c->preset2 : 0;
-    const bool first = c->preset != preset;
-    const bool second = c->preset2 != preset2;
     if (net == MESH_MC) {
         clean_name(c->name);
         c->name[mesh_text_cut(c->name, 24)] = '\0';
@@ -2681,12 +2988,7 @@ void mesh_svc_set_cfg(mesh_net_t net, const mesh_net_cfg_t *cfg)
     s_version++;
     s_msg_version++;
     unlock();
-    if (first) {
-        apply_cfg((mesh_rx_t)net);
-    }
-    if (second) {
-        apply_cfg(MESH_RX_MT2);
-    }
+    apply_cfg();
 }
 
 static int hex_key(const char *text, uint8_t *out, size_t cap)
@@ -2835,6 +3137,9 @@ void mesh_svc_wipe(void)
 {
     s_frozen = true;
     vTaskDelay(pdMS_TO_TICKS(100));
+    // Erasing takes a while and the service may wait for it: no restart in the middle.
+    const esp_task_wdt_config_t patient = {.timeout_ms = 600000};
+    esp_task_wdt_reconfigure(&patient);
     mesh_store_wipe();
 }
 
@@ -2857,18 +3162,28 @@ static void random_key(uint8_t out[32])
     mc_hmac_sha256(chip, 32, h, 32, &now, sizeof(now), out, 32);
 }
 
+// A key that is there but could not be read is not written over: the next start may read it.
+static void keep_new(const char *key, const void *data, size_t len)
+{
+    if (mesh_store_missing(key)) {
+        mesh_store_write(key, data, len);
+    } else {
+        ESP_LOGE(TAG, "%s cannot be read: another one until the next start", key);
+    }
+}
+
 static void make_identity(void)
 {
     if (mesh_store_read("idt", &s_me.mt_secret, 32) != 32) {
         random_key(s_me.mt_secret);
-        mesh_store_write("idt", s_me.mt_secret, 32);
+        keep_new("idt", s_me.mt_secret, 32);
     }
     mc_x25519_public(s_me.mt_public, s_me.mt_secret);
     if (mesh_store_read("numt", &s_me.mt_node, 4) != 4) {
         do {
             s_me.mt_node = esp_random();
         } while (s_me.mt_node < 0x10000 || s_me.mt_node == MT_BROADCAST);
-        mesh_store_write("numt", &s_me.mt_node, 4);
+        keep_new("numt", &s_me.mt_node, 4);
     }
     const bool had = mesh_store_read("idc", s_me.mc_seed, 32) == 32;
     do {
@@ -2878,7 +3193,7 @@ static void make_identity(void)
         mc_ed25519_public(s_me.mc_public, s_me.mc_seed);
     } while (!had && (s_me.mc_public[0] == 0x00 || s_me.mc_public[0] == 0xFF));       // reserved by the network
     if (!had) {
-        mesh_store_write("idc", s_me.mc_seed, 32);
+        keep_new("idc", s_me.mc_seed, 32);
     }
 }
 
@@ -2933,6 +3248,7 @@ static void load(void)
         }
     }
     mesh_store_nodes_load(s->node);
+    spam_read(false);
     for (int i = 0; i < MESH_NETS * MESH_NODES_MAX; i++) {
         s_saved[i] = node_print(&s->node[i]);
     }
@@ -2946,11 +3262,7 @@ static void start_task(void *arg)
     s = s_new;
     make_identity();
     load();
-    if (mesh_svc_slot_preset(1) >= 0) {
-        apply_cfg(MESH_RX_MT2);             // first: the ring both profiles share is then made long enough at once
-    }
-    apply_cfg(MESH_RX_MT);
-    apply_cfg(MESH_RX_MC);
+    apply_cfg();
     s_version++;
     svc_task(arg);
 }
@@ -2965,7 +3277,10 @@ bool mesh_svc_start(void)
     s_secret = heap_caps_calloc(MESH_NODES_MAX, 32, MALLOC_CAP_SPIRAM);
     s_secret_id = heap_caps_calloc(MESH_NODES_MAX, 4, MALLOC_CAP_SPIRAM);
     s_queue = xQueueCreateWithCaps(QUEUE_LEN, sizeof(job_t), MALLOC_CAP_SPIRAM);
-    if (s_lock == NULL || s_new == NULL || s_saved == NULL || s_pk == NULL || s_hist == NULL || s_secret == NULL ||
+    s_spam = heap_caps_calloc(1, sizeof(*s_spam), MALLOC_CAP_SPIRAM);
+    s_hits = heap_caps_calloc(SPAM_RING, sizeof(*s_hits), MALLOC_CAP_SPIRAM);
+    s_spam_lock = xSemaphoreCreateMutex();
+    if (s_spam == NULL || s_hits == NULL || s_spam_lock == NULL || s_lock == NULL || s_new == NULL || s_saved == NULL || s_pk == NULL || s_hist == NULL || s_secret == NULL ||
         s_secret_id == NULL || s_queue == NULL || !mesh_store_init()) {
         ESP_LOGE(TAG, "no memory or no storage");
         return false;
@@ -2977,7 +3292,7 @@ bool mesh_svc_start(void)
     if (mesh_store_read("xtal", &ppb, sizeof(ppb)) == sizeof(ppb)) {
         mesh_radio_tune(ppb);
     }
-    if (!mesh_radio_start() || !mesh_modem_start(on_packet)) {
+    if (!mesh_scan_init() || !mesh_radio_start() || !mesh_modem_start(on_packet)) {
         ESP_LOGE(TAG, "radio or modem did not start");
         return false;
     }

@@ -14,17 +14,15 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_https_server.h"
-#include "esp_app_format.h"
 #include "esp_log.h"
-#include "esp_ota_ops.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "mbedtls/ssl.h"
-#include "mesh_store.h"
 #include "mesh_svc.h"
 #include "net.h"
+#include "ota.h"
 
 extern const uint8_t page_start[] asm("_binary_index_html_gz_start");
 extern const uint8_t page_end[] asm("_binary_index_html_gz_end");
@@ -258,54 +256,19 @@ static esp_err_t on_get(httpd_req_t *r)
 
 // --- Update: the body is the firmware image ---
 
-typedef struct {
-    esp_ota_handle_t h;
-    const esp_partition_t *to;
-    const void *data;
-    size_t len;
-    int step;                   // 0 begin, 1 write, 2 end and switch, 3 give up
-    esp_err_t err;
-} ota_job_t;
-
-static void ota_job(void *arg)
-{
-    ota_job_t *j = arg;
-    if (j->step == 0) {
-        j->err = esp_ota_begin(j->to, OTA_WITH_SEQUENTIAL_WRITES, &j->h);
-    } else if (j->step == 1) {
-        j->err = esp_ota_write(j->h, j->data, j->len);
-    } else if (j->step == 2) {
-        j->err = esp_ota_end(j->h);
-        j->err = j->err == ESP_OK ? esp_ota_set_boot_partition(j->to) : j->err;
-    } else {
-        j->err = esp_ota_abort(j->h);
-    }
-}
-
-static esp_err_t ota_step(ota_job_t *j, int step, const void *data, size_t len)
-{
-    j->step = step;
-    j->data = data;
-    j->len = len;
-    mesh_store_run(ota_job, j);         // writes flash: on a stack in internal RAM
-    return j->err;
-}
-
 static esp_err_t update(httpd_req_t *r)
 {
     if (api_pin_missing()) {
         return answer_text(r, 403, "Najpierw ustaw PIN panelu, aby zaktualizować firmware.");
     }
-    ota_job_t j = {.to = esp_ota_get_next_update_partition(NULL)};
-    if (j.to == NULL || r->content_len < 200000 || r->content_len > j.to->size) {
-        return answer_text(r, 400, "To nie jest plik z programem tego urządzenia");
+    const char *bad = ota_begin(r->content_len);
+    if (bad != NULL) {
+        return answer_text(r, 400, bad);
     }
     const size_t cap = 4096;
     char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-    size_t got = 0;
-    bool open = false;
-    const char *bad = buf == NULL ? "Brak pamięci" : NULL;
-    while (bad == NULL && got < r->content_len) {
+    bad = buf == NULL ? "Brak pamięci" : NULL;
+    for (size_t got = 0; bad == NULL && got < r->content_len;) {
         size_t n = 0;
         unsigned timeouts = 0;
         while (n < cap && got + n < r->content_len) {
@@ -315,42 +278,20 @@ static esp_err_t update(httpd_req_t *r)
             }
             if (k <= 0) {
                 free(buf);
-                if (open) {
-                    ota_step(&j, 3, NULL, 0);
-                }
+                ota_abort();
                 return ESP_FAIL;
             }
             timeouts = 0;
             n += (size_t)k;
         }
-        if (got == 0) {
-            esp_image_header_t header;
-            memcpy(&header, buf, sizeof(header));
-            esp_app_desc_t d;
-            memcpy(&d, buf + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), sizeof(d));
-            if (header.magic != ESP_IMAGE_HEADER_MAGIC || header.chip_id != CONFIG_IDF_FIRMWARE_CHIP_ID || d.magic_word != ESP_APP_DESC_MAGIC_WORD ||
-                strncmp(d.project_name, esp_app_get_description()->project_name, sizeof(d.project_name)) != 0) {
-                bad = "To nie jest plik z programem tego urządzenia";
-                break;
-            }
-            open = ota_step(&j, 0, NULL, 0) == ESP_OK;
-            bad = open ? NULL : "Nie udało się przygotować pamięci na nowy program";
-        }
-        if (bad == NULL && ota_step(&j, 1, buf, n) != ESP_OK) {
-            bad = "Zapis nowego programu nie powiódł się";
-        }
+        bad = ota_write(buf, n);
         got += n;
         net_touch();
     }
     free(buf);
-    if (bad == NULL) {
-        open = false;
-        bad = ota_step(&j, 2, NULL, 0) == ESP_OK ? NULL : "Plik jest uszkodzony. Zostaje dotychczasowy program.";
-    }
-    if (open) {
-        ota_step(&j, 3, NULL, 0);
-    }
+    bad = bad == NULL ? ota_end() : bad;
     if (bad != NULL) {
+        ota_abort();
         ESP_LOGW(TAG, "update refused: %s", bad);
         answer_text(r, 400, bad);
         return ESP_FAIL;                // the rest of the body is not wanted
@@ -484,7 +425,7 @@ static void secure_task(void *arg)
     vTaskDeleteWithCaps(NULL);
 }
 
-void web_start(void)
+bool web_start(void)
 {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = 9216;
@@ -500,8 +441,9 @@ void web_start(void)
     httpd_handle_t h;
     if (httpd_start(&h, &c) != ESP_OK) {
         ESP_LOGE(TAG, "server did not start");
-        return;
+        return false;
     }
     handlers(h);
     xTaskCreatePinnedToCoreWithCaps(secure_task, "secure", 10240, NULL, 2, NULL, 0, MALLOC_CAP_SPIRAM);
+    return true;
 }

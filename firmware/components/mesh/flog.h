@@ -37,6 +37,10 @@ typedef void (*flog_cb)(void *ctx, uint32_t pos, uint8_t type, const void *data,
 bool flog_open(flog_t *f, const char *label);
 // Every good record, oldest first. data points into flash.
 void flog_scan(const flog_t *f, flog_cb cb, void *ctx);
+// The records of one sector, for whoever comes back for what is new. *at counts on through the whole life of the
+// log, also when it goes round and after a restart: 0 is the oldest there is. It is moved to where to go on;
+// false: that was the newest sector.
+bool flog_walk(const flog_t *f, uint32_t *at, flog_cb cb, void *ctx);
 // Adds a record and returns its place, FLOG_NONE when it could not be written. Erases the next
 // sector itself when nobody prepared it.
 uint32_t flog_append(flog_t *f, uint8_t type, const void *data, size_t len);

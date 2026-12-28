@@ -3,6 +3,7 @@
 archive: liblora.a
 entries:
     lora_phy (noflash)
+    lora_limit (noflash)
     lora_replay (noflash)
     lora_simd_s3 (noflash)
     lora_fft_s3 (noflash)

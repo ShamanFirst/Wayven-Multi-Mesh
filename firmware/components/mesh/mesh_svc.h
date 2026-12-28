@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include "mesh_modem.h"
+#include "mesh_spam.h"
 #include "mt_proto.h"
 
 #define MESH_KEEP_MAX    40         // newest messages per network kept in RAM; the log has them all
@@ -37,8 +38,9 @@ typedef enum {
 #define MESH_MSG_REACTION 1    // Meshtastic: the text is an emoji put on the message `reply`
 // Meshtastic: the profile the message came or went with, as its number + 1; 0 in messages from
 // before 0.1.1, when it was not kept.
-#define MESH_MSG_PRESET(flags) (((flags) >> 1) & 7)
-#define MESH_MSG_PRESET_BITS(preset) (((preset) + 1) << 1)
+// The number's fourth bit came later and stands apart from the others.
+#define MESH_MSG_PRESET(flags) ((((flags) >> 1) & 7) | (((flags) >> 2) & 8))
+#define MESH_MSG_PRESET_BITS(preset) (((((preset) + 1) & 7) << 1) | ((((preset) + 1) & 8) << 2))
 // A channel with a name of its own, heard with the second profile: a conversation apart from that of
 // the same channel with the first one.
 #define MESH_MSG_SECOND   16
@@ -47,11 +49,13 @@ typedef struct {
     uint32_t uid;               // counts up per network, 0 = none
     uint32_t time;              // UTC, 0 when the clock was not set
     uint32_t peer;              // private message: the other side; otherwise the sender, 0 unknown
-    uint32_t packet;            // what an acknowledgement or a relayed copy is recognised by
+    uint32_t packet;            // what an acknowledgement or a relayed copy is recognised by. Of a MeshCore channel's
+                                // message from others: MESH_VIA of the first repeater, 0 unknown
     uint32_t mc_time;           // MeshCore: time inside the packet, for sending it again unchanged
     uint32_t reply;             // Meshtastic: packet of the message this answers or reacts to, 0 none
     uint8_t flags;              // MESH_MSG_*
-    uint8_t spare[3];
+    uint8_t marks;              // SPAM_*: what the filter and the owner's list say
+    uint8_t spare[2];
     int16_t rssi;
     int8_t snr;
     uint8_t hops;               // 255 unknown
@@ -63,6 +67,10 @@ typedef struct {
     char who[34];               // sender, or the receiver of our own private message
     char text[MESH_TEXT_MAX];
 } mesh_msg_t;
+
+// The repeater that heard the sender first, by the first bytes of its key: the only trace of a place in a message
+// of a MeshCore channel. It is not signed, so whoever wants to can write something else there.
+#define MESH_VIA(bytes, value) ((uint32_t)(bytes) << 24 | (value))
 
 #define MESH_NODE_KEY      1    // public key known
 #define MESH_NODE_POS      2
@@ -115,6 +123,8 @@ typedef struct {
     uint8_t user;               // MESH_USER_*: set here, not by the network
     uint8_t relay;              // Meshtastic: last byte of the node we heard its latest packet from
     uint8_t preset;             // Meshtastic: profile it was heard with last, number + 1, 0 unknown
+    uint8_t mac[6];             // Meshtastic: address of its chip as it announced it first, 0 unknown
+    uint8_t spare[2];
 } mesh_node_t;
 
 #define MESH_USER_FAV    1      // a favourite: first in the lists, never pushed out
@@ -213,6 +223,10 @@ void mesh_svc_forget_node(mesh_net_t net, uint32_t id);
 bool mesh_svc_node_user(mesh_net_t net, uint32_t id, uint8_t set, uint8_t clear);
 // MeshCore: forget the way to a node, the next message floods the network.
 bool mesh_svc_path_reset(uint32_t id);
+// Settings of the spam filter (mesh_store.h has the other half). Switching it on or changing how it looks for spam
+// goes through the stored messages too: a few seconds later those are marked as well.
+// fn changes a copy and says whether that is to be kept. False when it was not, or could not be stored.
+bool mesh_svc_spam_change(bool (*fn)(spam_cfg_t *c, void *arg), void *arg);
 // The newest message that came in since the last call, for a note on screen.
 bool mesh_svc_take_news(mesh_net_t *net, mesh_msg_t *out);
 
@@ -245,8 +259,12 @@ int mesh_svc_msg_chan(mesh_net_t net, const mesh_msg_t *m);
 // The profile (number, -1 none) in place 0 or 1, and the place a node is written to with.
 int mesh_svc_slot_preset(int slot);
 int mesh_svc_node_slot(const mesh_node_t *n);
+#define MESH_PRESETS 9
 int mesh_svc_preset_count(void);
+// The profile's name on the air and, unless NULL, its settings with a main channel that has no name of its own.
 const char *mesh_svc_preset(int i, lr_lora_cfg_t *cfg);
+// Number of Meshtastic's profile with these settings, -1 none.
+int mesh_svc_preset_of(const lr_lora_cfg_t *cfg);
 // Our own address as the network shows it: "!1a2b3c4d" or the start of the public key.
 void mesh_svc_own_id(mesh_net_t net, char *buf, size_t len);
 
@@ -285,8 +303,10 @@ typedef struct {
     uint8_t net;
     uint8_t tx;                 // ours
     uint8_t cr;
-    uint8_t state;              // mesh_pk_state_t; OTHER: private, between others
+    uint8_t state;              // mesh_pk_state_t; OTHER: private between others, or of a profile only scanned
     uint8_t sf;
+    int8_t preset;              // Meshtastic: number of the profile, -1 MeshCore
+    uint32_t bw_hz;
     int16_t port;               // Meshtastic: port of a packet that could be opened, -1 unknown
     uint8_t len;
     uint8_t data[255];

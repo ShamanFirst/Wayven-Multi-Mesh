@@ -263,6 +263,8 @@ bool mt_parse_user(const uint8_t *d, size_t len, mt_user_t *out)
             copy_text(out->long_name, sizeof(out->long_name), b.bytes, b.len);
         } else if (b.field == 3 && b.wire == 2) {
             copy_text(out->short_name, sizeof(out->short_name), b.bytes, b.len);
+        } else if (b.field == 4 && b.wire == 2 && b.len == 6) {
+            memcpy(out->mac, b.bytes, 6);
         } else if (b.field == 5 && b.wire == 0) {
             out->hw_model = (uint32_t)b.value;
         } else if (b.field == 6 && b.wire == 0) {

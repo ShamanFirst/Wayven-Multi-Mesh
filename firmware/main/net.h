@@ -1,4 +1,4 @@
-// Wi-Fi: the device's own network, open until it gets a password, and a network to join. Our own
+// Wi-Fi: the device's own network, open until the first setup gives it a password, and a network to join. Our own
 // comes back by itself when the other one cannot be reached, so the page is never out of reach.
 #pragma once
 #include <stdbool.h>
@@ -8,6 +8,7 @@ typedef enum { NET_STA_OFF, NET_STA_CONNECTING, NET_STA_UP, NET_STA_FAILED } net
 
 typedef struct {
     bool on;                    // Wi-Fi runs at all
+    bool set;                   // the settings want it; without "on" it only sleeps
     bool ap;                    // our own network is on the air
     int ap_clients;
     net_sta_t sta;
@@ -21,13 +22,15 @@ typedef struct {
 
 void net_start(void);
 void net_get(net_stat_t *out);
-// Takes new settings into use; the answer to the request that brought them still gets out.
-void net_apply(void);
+// Takes new settings into use; the answer to the request that brought them still gets out. stay: somebody sets up
+// a new device over its open network. That one takes its password only when nobody is on it any more, or after
+// three minutes, so that the page can say how joining the other network went.
+void net_apply(bool stay);
 // Own network off: the joined one works and its address is known to the user.
 void net_ap_release(void);
 // The page was used: puts off the pause of Wi-Fi.
 void net_touch(void);
-// Wi-Fi on again after a pause.
+// Wi-Fi on again after a pause; switched off in the settings it stays off.
 void net_wake(void);
 // Own network on and open, whatever the settings say (button held).
 void net_rescue(void);

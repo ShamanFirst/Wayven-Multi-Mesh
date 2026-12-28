@@ -10,7 +10,7 @@ typedef struct {
     char ssid[33];
     char pass[65];
     char ap_ssid[33];           // our own network
-    char ap_pass[65];           // "" = open
+    char ap_pass[65];           // "" = open: before the first setup and after BOOT was held
     char host[25];              // <host>.local
     char country[3];            // "PL"; "" = not chosen: nothing is transmitted
     char pin[17];               // of the page, "" = none
@@ -28,12 +28,19 @@ typedef struct {
     uint8_t share_bits;         // how exactly it goes out, as Meshtastic counts: 32 exact, 0 as 16
     uint16_t share_min;         // Meshtastic: sent by itself this often, up to 2880 (48 h), 0 = never
     char lang[3];               // of the page, "" = that of the country
+    bool bt_off;                // no Bluetooth for the phone app
+    bool wifi_off;              // no Wi-Fi, so no page; never together with bt_off
 } dev_cfg_t;
 
-// Needs mesh_store_init() (mesh_svc_start()) and NVS.
+// Needs mesh_store_init() and NVS.
 void dev_cfg_load(void);
 void dev_cfg_get(dev_cfg_t *out);
 bool dev_cfg_set(const dev_cfg_t *cfg);
+// Whether a new password of our own network is strong enough: 12 to 63 characters, among them a small and a
+// capital letter, a digit and a special character, all of them ASCII. One set earlier stays in use.
+#define DEV_PASS_MIN 12
+#define DEV_PASS_MAX 63
+bool dev_pass_ok(const char *pass);
 bool dev_lang_ok(const char *lang);             // the page has it
 // The language of the page: the chosen one or that of the country; "" when neither is set yet.
 const char *dev_lang(const dev_cfg_t *cfg);

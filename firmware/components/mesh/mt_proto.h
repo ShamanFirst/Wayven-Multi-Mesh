@@ -54,6 +54,7 @@ typedef struct {
     uint32_t hw_model;
     uint32_t role;
     bool licensed;
+    uint8_t mac[6];             // of the chip, 0 not given
     bool has_key;
     uint8_t key[32];
 } mt_user_t;

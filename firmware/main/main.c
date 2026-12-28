@@ -1,5 +1,6 @@
 // Wayven Multi Mesh: Meshtastic and MeshCore at once over one LR2021, with a web page.
 #include "api.h"
+#include "ble.h"
 #include "dev_cfg.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -8,6 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mesh_modem.h"
+#include "mesh_store.h"
 #include "mesh_svc.h"
 #include "net.h"
 #include "nvs_flash.h"
@@ -15,7 +17,7 @@
 
 #define PIN_BUTTON 0            // BOOT on the board
 #define HOLD_MS    5000
-#define TRUST_S    60           // a new firmware that runs this long is kept
+#define TRUST_S    60           // a new firmware that runs this long and shows its page is kept
 
 void app_main(void)
 {
@@ -25,12 +27,14 @@ void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
-    const bool radio = mesh_svc_start();    // also opens the storage the settings are in
+    mesh_store_init();                      // the settings are there
     dev_cfg_load();
+    ble_start();                            // first: it leaves no holes where the decoders want their long tables
     api_start();
+    const bool radio = mesh_svc_start();
     net_start();
-    web_start();
-    mesh_modem_reserve(62000);
+    const bool page = web_start();
+    mesh_modem_settled();
     if (!radio) {
         ESP_LOGE("main", "the mesh part did not start");
     }
@@ -48,10 +52,11 @@ void app_main(void)
         } else {
             if (held >= 50 && held < HOLD_MS) {
                 net_wake();
+                ble_pair_open();
             }
             held = 0;
         }
-        if (!trusted && radio && mesh_svc_ready() && esp_timer_get_time() > TRUST_S * 1000000LL) {
+        if (!trusted && radio && page && mesh_svc_ready() && esp_timer_get_time() > TRUST_S * 1000000LL) {
             trusted = true;
             esp_ota_mark_app_valid_cancel_rollback();
         }
