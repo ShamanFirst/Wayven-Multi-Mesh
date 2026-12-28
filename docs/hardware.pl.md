@@ -28,10 +28,10 @@ Na schemacie przewody są pogrupowane według funkcji. Kieruj się oznaczeniami 
 
 Trzymaj ESP32-S3-Zero **układem scalonym do siebie, z USB-C u góry**. Na [rysunku Waveshare](https://docs.waveshare.com/ESP32-S3-Zero#onboard-resources) **BOOT jest po lewej** (6), a **RESET po prawej** (7). Przewód RESET w tabeli służy do osobnego resetowania radia.
 
-W prototypie 0.1.0 krótkie naciśnięcie BOOT podczas pracy ma wybudzać Wi-Fi. Ta funkcja czeka na potwierdzenie na płytce. **Przytrzymanie BOOT przez około pięć sekund usuwa PIN panelu i hasło punktu dostępowego, wyłącza automatyczne łączenie z domową siecią i otwiera sieć Wi-Fi płytki.**
+Krótkie naciśnięcie BOOT podczas pracy wybudza Wi-Fi i przez dwie minuty pozwala sparować nowy telefon przez Bluetooth. **Przytrzymanie BOOT przez około pięć sekund usuwa PIN panelu i hasło punktu dostępowego, wyłącza automatyczne łączenie z domową siecią i otwiera sieć Wi-Fi płytki.**
 
 ## Panel lokalny
 
-Na egzemplarzu testowym z wgranym programem konfigurator pierwszego uruchomienia działa przez Wi-Fi płytki. Po połączeniu z jej punktem dostępowym możesz wpisać w przeglądarce `http://192.168.4.1/`. Przed korzystaniem z urządzenia w pobliżu innych osób ustaw hasło Wi-Fi i PIN panelu. Podczas zwykłych prób pozostaw udostępnianie pozycji wyłączone. [Prywatność i zgłoszenia](../SECURITY.md#polski).
+Na egzemplarzu testowym z wgranym programem konfigurator pierwszego uruchomienia działa przez Wi-Fi płytki. Po połączeniu z jej punktem dostępowym możesz wpisać w przeglądarce `http://192.168.4.1/`. Konfigurator wymaga mocnego hasła Wi-Fi. Przed korzystaniem z urządzenia w pobliżu innych osób ustaw też PIN panelu. Podczas zwykłych prób pozostaw udostępnianie pozycji wyłączone. [Prywatność i zgłoszenia](../SECURITY.md#polski).
 
 Opis dotyczy naszego stanowiska testowego. Przed wgraniem przeczytaj [instrukcję instalacji](../INSTALL.md#polski). Przestrzegaj lokalnych zasad korzystania z pasma radiowego.
