@@ -182,7 +182,7 @@ Na komputerze odtworzyliśmy prawdziwą falę spamu nagraną z eteru. Filtr ukry
 - **Testy w terenie.** Porównamy anteny i moduły radiowe na tych samych trasach, żeby sprawdzić, jaki zasięg można uzyskać w lesie i w górach.
 
 <p align="center">
-  <a href="https://buymeacoffee.com/wayvenmultimesh"><img src="assets/buy-me-a-coffee.svg" width="240" alt="Postaw nam kawę przez Buy Me a Coffee"></a>
+  <a href="https://buymeacoffee.com/wayvenmultimesh?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=support&amp;utm_content=readme_pl"><img src="assets/buy-me-a-coffee.svg" width="240" alt="Postaw nam kawę przez Buy Me a Coffee"></a>
   <a href="https://patronite.pl/about-it"><img src="assets/patronite.svg" width="240" alt="Wspieraj projekt na Patronite"></a>
 </p>
 

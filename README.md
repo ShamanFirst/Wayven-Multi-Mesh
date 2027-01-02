@@ -182,7 +182,7 @@ On a computer we replayed a real spam wave recorded over the air. The filter hid
 - **Field tests.** We’ll compare antennas and radio modules on the same routes to measure how far messages travel in forests and mountains.
 
 <p align="center">
-  <a href="https://buymeacoffee.com/wayvenmultimesh"><img src="assets/buy-me-a-coffee.svg" width="240" alt="Support Wayven on Buy Me a Coffee"></a>
+  <a href="https://buymeacoffee.com/wayvenmultimesh?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=support&amp;utm_content=readme_en"><img src="assets/buy-me-a-coffee.svg" width="240" alt="Support Wayven on Buy Me a Coffee"></a>
   <a href="https://patronite.pl/about-it"><img src="assets/patronite.svg" width="240" alt="Support Wayven on Patronite"></a>
 </p>
 
